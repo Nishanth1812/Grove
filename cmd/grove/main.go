@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 )
 
 type cli struct {
@@ -22,7 +23,7 @@ type command struct {
 
 var commands = []command{
 	{name: "init", usage: "grove init [<directory>]", summary: "Create an empty Grove repository", run: runInit},
-	{name: "hash-object", summary: "Compute object ID and optionally store a blob"},
+	{name: "hash-object", usage: "grove hash-object [-w] <file>", summary: "Compute object ID and optionally store a blob", run: runHashObject},
 	{name: "cat-file", summary: "Inspect a stored object"},
 	{name: "write-tree", summary: "Create a tree object from the project or staging area"},
 	{name: "ls-tree", summary: "List the contents of a tree object"},
@@ -58,6 +59,13 @@ func main() {
 		stderr: os.Stderr,
 	}
 	os.Exit(app.run(os.Args[1:]))
+}
+
+func (c *cli) resolvePath(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(c.cwd, p)
 }
 
 func (c *cli) run(args []string) int {
