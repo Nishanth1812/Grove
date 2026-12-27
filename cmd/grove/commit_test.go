@@ -109,3 +109,62 @@ func TestCommitTreeErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestLogPrintsChainNewestFirst(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+
+	env.WriteFile("file.txt", []byte("one\n"))
+	t1 := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
+	setCommitIdentity(env, "1700000000 +0530")
+	c1 := strings.TrimSpace(env.MustRunGrove("commit-tree", t1, "-m", "First commit").Stdout)
+
+	env.WriteFile("file.txt", []byte("two\n"))
+	t2 := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
+	setCommitIdentity(env, "1700003600 +0530")
+	c2 := strings.TrimSpace(env.MustRunGrove("commit-tree", t2, "-p", c1, "-m", "Second commit\n\nMore details").Stdout)
+
+	env.WriteFile("file.txt", []byte("three\n"))
+	t3 := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
+	setCommitIdentity(env, "1700007200 +0530")
+	c3 := strings.TrimSpace(env.MustRunGrove("commit-tree", t3, "-p", c2, "-m", "Third commit").Stdout)
+
+	// Start from short ID of the newest commit.
+	out := env.MustRunGrove("log", c3[:7]).Stdout
+
+	idx3 := strings.Index(out, "commit "+c3)
+	idx2 := strings.Index(out, "commit "+c2)
+	idx1 := strings.Index(out, "commit "+c1)
+	if idx3 < 0 || idx2 < 0 || idx1 < 0 {
+		t.Fatalf("expected all three commits in log output:\n%s", out)
+	}
+	if !(idx3 < idx2 && idx2 < idx1) {
+		t.Fatalf("expected newest-first order (c3 < c2 < c1), got indices %d, %d, %d:\n%s", idx3, idx2, idx1, out)
+	}
+	if !strings.Contains(out, "+0530") {
+		t.Fatalf("expected stored timezone +0530 in Date output:\n%s", out)
+	}
+	if !strings.Contains(out, "    Second commit\n\n    More details\n") {
+		t.Fatalf("expected indented multi-line message in log output:\n%s", out)
+	}
+}
+
+func TestLogErrors(t *testing.T) {
+	t.Run("missing arg fails", func(t *testing.T) {
+		code, stdout, _ := runCLI(t, "log")
+		if code == 0 || stdout != "" {
+			t.Fatalf("expected failure with empty stdout, got code=%d stdout=%q", code, stdout)
+		}
+	})
+
+	t.Run("non-commit object fails", func(t *testing.T) {
+		env := testutil.New(t)
+		env.MustRunGrove("init")
+		treeID := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
+
+		res := env.RunGrove("log", treeID)
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "not a commit") {
+			t.Fatalf("expected not-a-commit error, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+		}
+	})
+}

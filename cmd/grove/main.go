@@ -28,7 +28,7 @@ var commands = []command{
 	{name: "write-tree", usage: "grove write-tree", summary: "Create a tree object from the project or staging area", run: runWriteTree},
 	{name: "ls-tree", usage: "grove ls-tree [-r] <tree-id>", summary: "List the contents of a tree object", run: runLsTree},
 	{name: "commit-tree", usage: "grove commit-tree <tree-id> [-p <parent-id>]... -m <message>", summary: "Create a new commit object", run: runCommitTree},
-	{name: "log", summary: "Show commit history"},
+	{name: "log", usage: "grove log <commit-id>", summary: "Show commit history", run: runLog},
 	{name: "commit", summary: "Record changes to the repository"},
 	{name: "branch", summary: "List or create branches"},
 	{name: "rev-parse", summary: "Resolve a revision name to a commit ID"},
