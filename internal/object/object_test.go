@@ -2,7 +2,11 @@ package object_test
 
 import (
 	"bytes"
+	"compress/zlib"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Nishanth1812/grove/internal/object"
@@ -106,5 +110,134 @@ func TestUnmarshalRejectsInvalidData(t *testing.T) {
 func TestHashRejectsInvalidType(t *testing.T) {
 	if _, err := object.Hash(object.Type("bogus"), []byte("hi")); err == nil {
 		t.Fatal("expected Hash to reject unknown object type")
+	}
+}
+
+func TestWriteReadAndDeduplication(t *testing.T) {
+	objectsDir := t.TempDir()
+	payload := []byte{0x00, 'g', 'r', 'o', 'v', 'e', '\r', '\n', 0xff, 0x10}
+
+	id1, err := object.Write(objectsDir, object.TypeBlob, payload)
+	if err != nil {
+		t.Fatalf("first Write failed: %v", err)
+	}
+	id2, err := object.Write(objectsDir, object.TypeBlob, payload)
+	if err != nil {
+		t.Fatalf("second Write failed: %v", err)
+	}
+	if id1 != id2 {
+		t.Fatalf("IDs differ: %q vs %q", id1, id2)
+	}
+
+	// Only one loose object file should exist (no leftover temp files).
+	entries, err := os.ReadDir(filepath.Join(objectsDir, id1[:2]))
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != id1[2:] {
+		t.Fatalf("unexpected entries in fanout dir: %v", entries)
+	}
+
+	// Read by full ID, short prefix, and uppercase short prefix.
+	for _, query := range []string{id1, id1[:7], strings.ToUpper(id1[:7])} {
+		obj, err := object.Read(objectsDir, query)
+		if err != nil {
+			t.Fatalf("Read(%q) failed: %v", query, err)
+		}
+		if obj.ID != id1 || obj.Type != object.TypeBlob || !bytes.Equal(obj.Data, payload) {
+			t.Fatalf("Read(%q) returned unexpected object: %+v", query, obj)
+		}
+	}
+}
+
+func TestReadDetectsCorruption(t *testing.T) {
+	t.Run("flipped byte in compressed file", func(t *testing.T) {
+		objectsDir := t.TempDir()
+		id, err := object.Write(objectsDir, object.TypeBlob, []byte("integrity matters\n"))
+		if err != nil {
+			t.Fatalf("Write failed: %v", err)
+		}
+
+		objPath := filepath.Join(objectsDir, id[:2], id[2:])
+		raw, err := os.ReadFile(objPath)
+		if err != nil {
+			t.Fatalf("read object file: %v", err)
+		}
+		raw[len(raw)-1] ^= 0xff
+		if err := os.WriteFile(objPath, raw, 0o644); err != nil {
+			t.Fatalf("overwrite object file: %v", err)
+		}
+
+		_, err = object.Read(objectsDir, id)
+		if !errors.Is(err, object.ErrCorrupt) {
+			t.Fatalf("expected ErrCorrupt, got: %v", err)
+		}
+	})
+
+	t.Run("valid zlib payload with mismatched hash", func(t *testing.T) {
+		objectsDir := t.TempDir()
+		id, err := object.Write(objectsDir, object.TypeBlob, []byte("original\n"))
+		if err != nil {
+			t.Fatalf("Write failed: %v", err)
+		}
+
+		// Replace stored file with a validly framed & compressed DIFFERENT blob.
+		tamperedRaw, err := object.Marshal(object.TypeBlob, []byte("tampered\n"))
+		if err != nil {
+			t.Fatalf("Marshal failed: %v", err)
+		}
+		var buf bytes.Buffer
+		zw := zlib.NewWriter(&buf)
+		_, _ = zw.Write(tamperedRaw)
+		_ = zw.Close()
+
+		objPath := filepath.Join(objectsDir, id[:2], id[2:])
+		if err := os.WriteFile(objPath, buf.Bytes(), 0o644); err != nil {
+			t.Fatalf("overwrite object file: %v", err)
+		}
+
+		_, err = object.Read(objectsDir, id)
+		if !errors.Is(err, object.ErrCorrupt) {
+			t.Fatalf("expected ErrCorrupt on hash mismatch, got: %v", err)
+		}
+	})
+}
+
+func TestResolveErrors(t *testing.T) {
+	objectsDir := t.TempDir()
+
+	// Create two objects sharing the same 4-char prefix to test ambiguity.
+	subDir := filepath.Join(objectsDir, "ab")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	idA := "abcd000000000000000000000000000000000001"
+	idB := "abcd000000000000000000000000000000000002"
+	for _, id := range []string{idA, idB} {
+		if err := os.WriteFile(filepath.Join(subDir, id[2:]), nil, 0o644); err != nil {
+			t.Fatalf("write stub object: %v", err)
+		}
+	}
+
+	cases := []struct {
+		name    string
+		id      string
+		wantErr error
+	}{
+		{name: "too short", id: "abc", wantErr: object.ErrInvalidID},
+		{name: "too long", id: idA + "0", wantErr: object.ErrInvalidID},
+		{name: "non-hex", id: "zzzz", wantErr: object.ErrInvalidID},
+		{name: "missing full", id: "1234567890abcdef1234567890abcdef12345678", wantErr: object.ErrNotFound},
+		{name: "missing short", id: "9999", wantErr: object.ErrNotFound},
+		{name: "ambiguous prefix", id: "abcd", wantErr: object.ErrAmbiguousID},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := object.Resolve(objectsDir, tc.id)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Resolve(%q) error = %v, want %v", tc.id, err, tc.wantErr)
+			}
+		})
 	}
 }
