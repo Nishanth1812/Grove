@@ -123,3 +123,98 @@ func TestWriteTreeFromSubfolderAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestLsTreeMatchesRealGit(t *testing.T) {
+	files := []testFile{
+		{path: "foo.txt", data: []byte("file\n")},
+		{path: "foo/bar.txt", data: []byte("bar\n")},
+		{path: "foo/sub/deep.txt", data: []byte("deep\n")},
+		{path: "hello world.txt", data: []byte("spaces\n")},
+		{path: "keep/untouched.txt", data: []byte("stays same\n")},
+		{path: "script.sh", data: []byte("#!/bin/sh\n"), exec: true},
+	}
+
+	groveEnv := testutil.New(t)
+	gitEnv := testutil.New(t)
+	groveEnv.MustRunGrove("init")
+	gitEnv.MustRunGit("init")
+
+	writeTestFiles(t, groveEnv, files)
+	writeTestFiles(t, gitEnv, files)
+
+	gitEnv.MustRunGit("add", "-A")
+	gitTree := strings.TrimSpace(gitEnv.MustRunGit("write-tree").Stdout)
+	groveTree := strings.TrimSpace(groveEnv.MustRunGrove("write-tree").Stdout)
+	if groveTree != gitTree {
+		t.Fatalf("tree ID mismatch: grove=%s git=%s", groveTree, gitTree)
+	}
+
+	// Non-recursive ls-tree must match Git line-for-line.
+	gitOut := gitEnv.MustRunGit("ls-tree", gitTree).Stdout
+	groveOut := groveEnv.MustRunGrove("ls-tree", groveTree).Stdout
+	if groveOut != gitOut {
+		t.Fatalf("ls-tree mismatch:\ngrove:\n%s\ngit:\n%s", groveOut, gitOut)
+	}
+
+	// Short tree ID prefix must produce identical output.
+	if shortOut := groveEnv.MustRunGrove("ls-tree", groveTree[:7]).Stdout; shortOut != groveOut {
+		t.Fatalf("ls-tree short ID mismatch:\ngot:\n%s\nwant:\n%s", shortOut, groveOut)
+	}
+
+	// Recursive ls-tree -r must match Git line-for-line.
+	gitRec := gitEnv.MustRunGit("ls-tree", "-r", gitTree).Stdout
+	groveRec := groveEnv.MustRunGrove("ls-tree", "-r", groveTree).Stdout
+	if groveRec != gitRec {
+		t.Fatalf("ls-tree -r mismatch:\ngrove:\n%s\ngit:\n%s", groveRec, gitRec)
+	}
+
+	// Edit one deeply nested file: only the "foo" subtree line changes, "keep" stays identical.
+	groveEnv.WriteFile("foo/sub/deep.txt", []byte("deep v2\n"))
+	groveTree2 := strings.TrimSpace(groveEnv.MustRunGrove("write-tree").Stdout)
+	groveOut2 := groveEnv.MustRunGrove("ls-tree", groveTree2).Stdout
+
+	var keepLine1, keepLine2, fooLine1, fooLine2 string
+	for _, line := range strings.Split(strings.TrimSpace(groveOut), "\n") {
+		if strings.HasSuffix(line, "\tkeep") {
+			keepLine1 = line
+		}
+		if strings.HasSuffix(line, "\tfoo") {
+			fooLine1 = line
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSpace(groveOut2), "\n") {
+		if strings.HasSuffix(line, "\tkeep") {
+			keepLine2 = line
+		}
+		if strings.HasSuffix(line, "\tfoo") {
+			fooLine2 = line
+		}
+	}
+	if keepLine1 == "" || keepLine1 != keepLine2 {
+		t.Fatalf("expected untouched 'keep' tree to stay identical:\nbefore: %q\nafter:  %q", keepLine1, keepLine2)
+	}
+	if fooLine1 == "" || fooLine1 == fooLine2 {
+		t.Fatalf("expected modified 'foo' tree to change:\nbefore: %q\nafter:  %q", fooLine1, fooLine2)
+	}
+}
+
+func TestLsTreeErrors(t *testing.T) {
+	for _, args := range [][]string{{"ls-tree"}, {"ls-tree", "-r"}, {"ls-tree", "a", "b"}} {
+		code, stdout, _ := runCLI(t, args...)
+		if code == 0 || stdout != "" {
+			t.Errorf("grove %v: expected failure with empty stdout, got code=%d stdout=%q", args, code, stdout)
+		}
+	}
+
+	t.Run("blob ID rejected", func(t *testing.T) {
+		env := testutil.New(t)
+		env.MustRunGrove("init")
+		env.WriteFile("a.txt", []byte("not a tree\n"))
+		blobID := strings.TrimSpace(env.MustRunGrove("hash-object", "-w", "a.txt").Stdout)
+
+		res := env.RunGrove("ls-tree", blobID)
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "not a tree") {
+			t.Fatalf("expected not-a-tree error, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+		}
+	})
+}
