@@ -1,0 +1,151 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+type cli struct {
+	cwd    string
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+}
+
+type command struct {
+	name    string
+	usage   string
+	summary string
+	run     func(c *cli, args []string) error
+}
+
+var commands = []command{
+	{name: "init", summary: "Create an empty Grove repository"},
+	{name: "hash-object", summary: "Compute object ID and optionally store a blob"},
+	{name: "cat-file", summary: "Inspect a stored object"},
+	{name: "write-tree", summary: "Create a tree object from the project or staging area"},
+	{name: "ls-tree", summary: "List the contents of a tree object"},
+	{name: "commit-tree", summary: "Create a new commit object"},
+	{name: "log", summary: "Show commit history"},
+	{name: "commit", summary: "Record changes to the repository"},
+	{name: "branch", summary: "List or create branches"},
+	{name: "rev-parse", summary: "Resolve a revision name to a commit ID"},
+	{name: "add", summary: "Stage files for the next commit"},
+	{name: "rm", summary: "Remove files from the staging area"},
+	{name: "ls-files", summary: "Show staged files"},
+	{name: "status", summary: "Show the working tree status"},
+	{name: "checkout", summary: "Switch branches or create a new branch"},
+	{name: "diff", summary: "Show line-by-line changes"},
+	{name: "merge-base", summary: "Find the common ancestor of two commits"},
+	{name: "merge", summary: "Join two development histories"},
+	{name: "undo", summary: "Reverse the last repository change"},
+	{name: "redo", summary: "Reapply the last undone change"},
+	{name: "help", usage: "grove help [<command>]", summary: "Show available commands"},
+}
+
+func main() {
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "grove: %v\n", err)
+		os.Exit(1)
+	}
+
+	app := &cli{
+		cwd:    cwd,
+		stdin:  os.Stdin,
+		stdout: os.Stdout,
+		stderr: os.Stderr,
+	}
+	os.Exit(app.run(os.Args[1:]))
+}
+
+func (c *cli) run(args []string) int {
+	if len(args) == 0 {
+		printUsage(c.stdout)
+		return 0
+	}
+
+	name, rest := args[0], args[1:]
+	var err error
+
+	if isHelpFlag(name) {
+		if len(rest) > 0 {
+			err = fmt.Errorf("unexpected arguments for %s", name)
+		} else {
+			printUsage(c.stdout)
+		}
+	} else {
+		cmd, ok := findCommand(name)
+		switch {
+		case !ok:
+			err = fmt.Errorf("unknown command %q\nRun 'grove help' to see available commands.", name)
+		case len(rest) > 0 && isHelpFlag(rest[0]):
+			if len(rest) > 1 {
+				err = fmt.Errorf("unexpected arguments for %s", rest[0])
+			} else {
+				printCommandHelp(c.stdout, cmd)
+			}
+		case name == "help":
+			err = c.runHelp(rest)
+		case cmd.run == nil:
+			err = fmt.Errorf("command %q is not implemented yet", name)
+		default:
+			err = cmd.run(c, rest)
+		}
+	}
+
+	if err != nil {
+		fmt.Fprintf(c.stderr, "grove: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func (c *cli) runHelp(args []string) error {
+	if len(args) == 0 {
+		printUsage(c.stdout)
+		return nil
+	}
+	if len(args) > 1 {
+		return fmt.Errorf("help takes at most one command name")
+	}
+
+	cmd, ok := findCommand(args[0])
+	if !ok {
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+
+	printCommandHelp(c.stdout, cmd)
+	return nil
+}
+
+func isHelpFlag(arg string) bool {
+	return arg == "-h" || arg == "--help"
+}
+
+func findCommand(name string) (command, bool) {
+	for _, cmd := range commands {
+		if cmd.name == name {
+			return cmd, true
+		}
+	}
+	return command{}, false
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "usage: grove <command> [<args>]")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Available commands:")
+	for _, cmd := range commands {
+		fmt.Fprintf(w, "  %-13s %s\n", cmd.name, cmd.summary)
+	}
+}
+
+func printCommandHelp(w io.Writer, cmd command) {
+	usage := cmd.usage
+	if usage == "" {
+		usage = "grove " + cmd.name
+	}
+	fmt.Fprintf(w, "usage: %s\n%s\n", usage, cmd.summary)
+}
