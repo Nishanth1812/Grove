@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;3 complete (repository init, blobs, and trees).
+  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;4 complete (repository init, blobs, trees, and commits).
 </p>
 
 ---
@@ -49,6 +49,8 @@ Implemented commands so far:
 - `grove cat-file (-p | -t | -s) <object-id>` — inspect a stored object's content, type, or size
 - `grove write-tree` — snapshot the working directory into blobs and trees
 - `grove ls-tree [-r] <tree-id>` — list entries in a tree object (recursively with `-r`)
+- `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` — create a commit object pointing to a tree
+- `grove log <commit-id>` — walk commit history newest-first
 - `grove help [<command>]` — list commands or show usage for a command
 
 ## Roadmap
@@ -59,7 +61,7 @@ Implemented commands so far:
 - [x] **Phase 1:** Repository initialization (`grove init`) and discovery
 - [x] **Phase 2:** Content-addressed blobs (`hash-object`, `cat-file`)
 - [x] **Phase 3:** Directory snapshots and trees (`write-tree`, `ls-tree`)
-- [ ] **Phase 4:** Commits and history (`commit-tree`, `log`)
+- [x] **Phase 4:** Commits and history (`commit-tree`, `log`)
 - [ ] **Phase 5:** Branches, `HEAD`, `rev-parse`, and repository locking
 - [ ] **Phase 6:** Staging area (`add`, `rm --cached`, `ls-files --stage`)
 - [ ] **Phase 7:** Working tree status (`status`, `status --short`) and `.groveignore`
