@@ -21,7 +21,7 @@ type command struct {
 }
 
 var commands = []command{
-	{name: "init", summary: "Create an empty Grove repository"},
+	{name: "init", usage: "grove init [<directory>]", summary: "Create an empty Grove repository", run: runInit},
 	{name: "hash-object", summary: "Compute object ID and optionally store a blob"},
 	{name: "cat-file", summary: "Inspect a stored object"},
 	{name: "write-tree", summary: "Create a tree object from the project or staging area"},

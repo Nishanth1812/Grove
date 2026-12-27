@@ -122,7 +122,7 @@ func TestUnknownCommand(t *testing.T) {
 }
 
 func TestPlaceholderCommand(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "init")
+	code, stdout, stderr := runCLI(t, "hash-object")
 	if code == 0 {
 		t.Fatal("expected non-zero exit code for unimplemented command")
 	}
@@ -132,6 +132,56 @@ func TestPlaceholderCommand(t *testing.T) {
 	if !strings.Contains(stderr, "not implemented yet") {
 		t.Fatalf("expected not-implemented error, got %q", stderr)
 	}
+}
+
+func TestInitCommand(t *testing.T) {
+	t.Run("current directory and second run fails", func(t *testing.T) {
+		dir := t.TempDir()
+		var stdout, stderr bytes.Buffer
+		app := &cli{cwd: dir, stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr}
+
+		if code := app.run([]string{"init"}); code != 0 {
+			t.Fatalf("first init failed (exit %d): %s", code, stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("expected empty stderr, got %q", stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "Initialized empty Grove repository in") {
+			t.Fatalf("unexpected stdout: %q", stdout.String())
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		if code := app.run([]string{"init"}); code == 0 {
+			t.Fatal("expected second init to fail")
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout on failure, got %q", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "already exists") {
+			t.Fatalf("expected already-exists error, got %q", stderr.String())
+		}
+	})
+
+	t.Run("target subdirectory", func(t *testing.T) {
+		code, stdout, stderr := runCLI(t, "init", "sub/myrepo")
+		if code != 0 {
+			t.Fatalf("init sub/myrepo failed (exit %d): %s", code, stderr)
+		}
+		if !strings.Contains(stdout, "myrepo") {
+			t.Fatalf("expected output to mention target path, got %q", stdout)
+		}
+	})
+
+	t.Run("extra arguments rejected", func(t *testing.T) {
+		code, stdout, _ := runCLI(t, "init", "a", "b")
+		if code == 0 {
+			t.Fatal("expected non-zero exit code for extra arguments")
+		}
+		if stdout != "" {
+			t.Fatalf("expected empty stdout, got %q", stdout)
+		}
+	})
 }
 
 func TestCLIBinary(t *testing.T) {
