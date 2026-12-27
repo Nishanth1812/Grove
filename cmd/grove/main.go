@@ -25,7 +25,7 @@ var commands = []command{
 	{name: "init", usage: "grove init [<directory>]", summary: "Create an empty Grove repository", run: runInit},
 	{name: "hash-object", usage: "grove hash-object [-w] <file>", summary: "Compute object ID and optionally store a blob", run: runHashObject},
 	{name: "cat-file", usage: "grove cat-file (-p | -t | -s) <object-id>", summary: "Inspect a stored object", run: runCatFile},
-	{name: "write-tree", summary: "Create a tree object from the project or staging area"},
+	{name: "write-tree", usage: "grove write-tree", summary: "Create a tree object from the project or staging area", run: runWriteTree},
 	{name: "ls-tree", summary: "List the contents of a tree object"},
 	{name: "commit-tree", summary: "Create a new commit object"},
 	{name: "log", summary: "Show commit history"},
