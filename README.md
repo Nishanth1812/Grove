@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> Early development &mdash; nothing runs yet.
+  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;3 complete (repository init, blobs, and trees).
 </p>
 
 ---
@@ -33,14 +33,32 @@ It stores blobs, trees, commits, and refs in Git's exact on-disk format so real 
 - **JSON-aware merge:** Performs a key-level three-way merge on `.json` files while preserving formatting and key order, resolving non-overlapping key additions without false conflicts. *(This intentionally differs from Git's line-based merge.)*
 - **Friendlier daily workflow:** Non-destructive `merge --preview`, warnings when staging likely secrets or oversized files, actionable error messages, and `--json` output for `status` and `log`.
 
+## Usage
+
+Build and run tests with Go (standard library only):
+
+```bash
+go build ./cmd/grove
+go test ./...
+```
+
+Implemented commands so far:
+
+- `grove init [<directory>]` — initialize a new `.grove/` repository
+- `grove hash-object [-w] <file>` — compute a blob SHA-1 ID and optionally store it
+- `grove cat-file (-p | -t | -s) <object-id>` — inspect a stored object's content, type, or size
+- `grove write-tree` — snapshot the working directory into blobs and trees
+- `grove ls-tree [-r] <tree-id>` — list entries in a tree object (recursively with `-r`)
+- `grove help [<command>]` — list commands or show usage for a command
+
 ## Roadmap
 
 ### Core VCS
 
-- [ ] **Phase 0:** CLI entry point, command dispatch, and shared Git-comparison test harness
-- [ ] **Phase 1:** Repository initialization (`grove init`) and discovery
-- [ ] **Phase 2:** Content-addressed blobs (`hash-object`, `cat-file`)
-- [ ] **Phase 3:** Directory snapshots and trees (`write-tree`, `ls-tree`)
+- [x] **Phase 0:** CLI entry point, command dispatch, and shared Git-comparison test harness
+- [x] **Phase 1:** Repository initialization (`grove init`) and discovery
+- [x] **Phase 2:** Content-addressed blobs (`hash-object`, `cat-file`)
+- [x] **Phase 3:** Directory snapshots and trees (`write-tree`, `ls-tree`)
 - [ ] **Phase 4:** Commits and history (`commit-tree`, `log`)
 - [ ] **Phase 5:** Branches, `HEAD`, `rev-parse`, and repository locking
 - [ ] **Phase 6:** Staging area (`add`, `rm --cached`, `ls-files --stage`)
