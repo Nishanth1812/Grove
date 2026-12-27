@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -66,6 +67,85 @@ func TestHashObjectErrors(t *testing.T) {
 		res := env.RunGrove("hash-object", "-w", "a.txt")
 		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "not a Grove repository") {
 			t.Fatalf("expected not-a-repo error, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+		}
+	})
+}
+
+func TestCatFileAndGitInterop(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+
+	cases := []struct {
+		name string
+		data []byte
+	}{
+		{name: "empty.txt", data: nil},
+		{name: "hello.txt", data: []byte("hello from grove\n")},
+		{name: "no-nl.txt", data: []byte("no final newline")},
+		{name: "raw.bin", data: []byte{0x00, 0x05, '\r', '\n', 0xfe, 0xff, 0x00}},
+	}
+
+	ids := make(map[string]string, len(cases))
+	for _, tc := range cases {
+		env.WriteFile(tc.name, tc.data)
+		id := strings.TrimSpace(env.MustRunGrove("hash-object", "-w", tc.name).Stdout)
+		ids[tc.name] = id
+
+		// Check -p (full and short ID), -t, and -s via Grove.
+		if got := env.MustRunGrove("cat-file", "-p", id).Stdout; got != string(tc.data) {
+			t.Fatalf("cat-file -p %s: got %x, want %x", tc.name, []byte(got), tc.data)
+		}
+		if got := env.MustRunGrove("cat-file", "-p", id[:7]).Stdout; got != string(tc.data) {
+			t.Fatalf("cat-file -p short %s: got %x, want %x", tc.name, []byte(got), tc.data)
+		}
+		if got := env.MustRunGrove("cat-file", "-t", id).Stdout; got != "blob\n" {
+			t.Fatalf("cat-file -t %s: got %q, want %q", tc.name, got, "blob\n")
+		}
+		wantSize := strconv.Itoa(len(tc.data)) + "\n"
+		if got := env.MustRunGrove("cat-file", "-s", id).Stdout; got != wantSize {
+			t.Fatalf("cat-file -s %s: got %q, want %q", tc.name, got, wantSize)
+		}
+	}
+
+	// Rename .grove to .git and verify real Git reads every stored object identically.
+	if err := os.Rename(filepath.Join(env.Dir, ".grove"), filepath.Join(env.Dir, ".git")); err != nil {
+		t.Fatalf("rename .grove to .git: %v", err)
+	}
+
+	for _, tc := range cases {
+		id := ids[tc.name]
+		if got := env.MustRunGit("cat-file", "-p", id).Stdout; got != string(tc.data) {
+			t.Fatalf("git cat-file -p %s: got %x, want %x", tc.name, []byte(got), tc.data)
+		}
+		if got := env.MustRunGit("cat-file", "-t", id).Stdout; got != "blob\n" {
+			t.Fatalf("git cat-file -t %s: got %q, want %q", tc.name, got, "blob\n")
+		}
+		wantSize := strconv.Itoa(len(tc.data)) + "\n"
+		if got := env.MustRunGit("cat-file", "-s", id).Stdout; got != wantSize {
+			t.Fatalf("git cat-file -s %s: got %q, want %q", tc.name, got, wantSize)
+		}
+	}
+}
+
+func TestCatFileErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{"cat-file"},
+		{"cat-file", "e69de29"},
+		{"cat-file", "-p"},
+		{"cat-file", "-p", "-t", "e69de29"},
+	} {
+		code, stdout, _ := runCLI(t, args...)
+		if code == 0 || stdout != "" {
+			t.Errorf("grove %v: expected failure with empty stdout, got code=%d stdout=%q", args, code, stdout)
+		}
+	}
+
+	t.Run("missing object fails", func(t *testing.T) {
+		env := testutil.New(t)
+		env.MustRunGrove("init")
+		res := env.RunGrove("cat-file", "-p", "1234567890abcdef1234567890abcdef12345678")
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "not found") {
+			t.Fatalf("expected not-found error, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
 		}
 	})
 }
