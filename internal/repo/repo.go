@@ -1,8 +1,6 @@
 package repo
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +15,9 @@ const (
 	DefaultBranch    = "main"
 	DefaultUserName  = "Grove User"
 	DefaultUserEmail = "user@example.com"
+
+	defaultHead   = "ref: refs/heads/" + DefaultBranch + "\n"
+	defaultConfig = "[core]\n\trepositoryformatversion = 0\n[user]\n\tname = " + DefaultUserName + "\n\temail = " + DefaultUserEmail + "\n"
 )
 
 var (
@@ -55,16 +56,8 @@ func Init(dir string) (*Repo, error) {
 		return nil, fmt.Errorf("resolve path %q: %w", dir, err)
 	}
 
-	if info, err := os.Stat(absDir); err == nil {
-		if !info.IsDir() {
-			return nil, fmt.Errorf("target path %q is not a directory", absDir)
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(absDir, 0o755); err != nil {
-			return nil, fmt.Errorf("create directory %q: %w", absDir, err)
-		}
-	} else {
-		return nil, fmt.Errorf("inspect directory %q: %w", absDir, err)
+	if err := os.MkdirAll(absDir, 0o755); err != nil {
+		return nil, fmt.Errorf("prepare directory %q: %w", absDir, err)
 	}
 
 	groveDir := filepath.Join(absDir, DirName)
@@ -93,18 +86,10 @@ func Init(dir string) (*Repo, error) {
 		}
 	}
 
-	headContent := fmt.Sprintf("ref: refs/heads/%s\n", DefaultBranch)
-	if err := os.WriteFile(filepath.Join(tmpDir, "HEAD"), []byte(headContent), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, "HEAD"), []byte(defaultHead), 0o644); err != nil {
 		return nil, fmt.Errorf("write HEAD: %w", err)
 	}
-
-	configContent := fmt.Sprintf(
-		"[core]\n\trepositoryformatversion = %d\n[user]\n\tname = %s\n\temail = %s\n",
-		FormatVersion,
-		DefaultUserName,
-		DefaultUserEmail,
-	)
-	if err := os.WriteFile(filepath.Join(tmpDir, "config"), []byte(configContent), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmpDir, "config"), []byte(defaultConfig), 0o644); err != nil {
 		return nil, fmt.Errorf("write config: %w", err)
 	}
 
@@ -189,16 +174,16 @@ func parseConfig(data []byte) (Config, error) {
 	var section string
 	hasVersion := false
 
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	lineNum := 0
-	for scanner.Scan() {
-		lineNum++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+	rest := string(data)
+	for lineNum := 1; rest != ""; lineNum++ {
+		var raw string
+		raw, rest, _ = strings.Cut(rest, "\n")
+		line := strings.TrimSpace(raw)
+		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
 
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+		if line[0] == '[' && line[len(line)-1] == ']' {
 			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
 			if section == "" {
 				return Config{}, fmt.Errorf("config line %d: empty section name", lineNum)
@@ -218,24 +203,26 @@ func parseConfig(data []byte) (Config, error) {
 		key = strings.ToLower(strings.TrimSpace(key))
 		val = strings.TrimSpace(val)
 
-		switch section + "." + key {
-		case "core.repositoryformatversion":
-			v, err := strconv.Atoi(val)
-			if err != nil {
-				return Config{}, fmt.Errorf("config line %d: invalid repositoryformatversion %q", lineNum, val)
+		switch section {
+		case "core":
+			if key == "repositoryformatversion" {
+				v, err := strconv.Atoi(val)
+				if err != nil {
+					return Config{}, fmt.Errorf("config line %d: invalid repositoryformatversion %q", lineNum, val)
+				}
+				cfg.FormatVersion = v
+				hasVersion = true
 			}
-			cfg.FormatVersion = v
-			hasVersion = true
-		case "user.name":
-			cfg.UserName = val
-		case "user.email":
-			cfg.UserEmail = val
+		case "user":
+			switch key {
+			case "name":
+				cfg.UserName = val
+			case "email":
+				cfg.UserEmail = val
+			}
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		return Config{}, fmt.Errorf("scan config: %w", err)
-	}
 	if !hasVersion {
 		return Config{}, errors.New("config missing core.repositoryformatversion")
 	}
