@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;5 complete (repository init, blobs, trees, commits, and branches).
+  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;6 complete (repository init, blobs, trees, commits, branches, and the staging area).
 </p>
 
 ---
@@ -47,18 +47,23 @@ Implemented commands so far:
 - `grove init [<directory>]` — initialize a new `.grove/` repository
 - `grove hash-object [-w] <file>` — compute a blob SHA-1 ID and optionally store it
 - `grove cat-file (-p | -t | -s) <object-id>` — inspect a stored object's content, type, or size
-- `grove write-tree` — snapshot the working directory into blobs and trees
+- `grove add <path>...` — stage files or folders for the next commit; `add` on a deleted path unstages it
+- `grove rm --cached <path>...` — unstage files without touching them on disk
+- `grove ls-files --stage` — list what is staged, in the same layout as Git
+- `grove write-tree` — turn the staging list into tree objects
 - `grove ls-tree [-r] <tree-id>` — list entries in a tree object (recursively with `-r`)
 - `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` — create a commit object pointing to a tree
 - `grove log [<rev>]` — walk commit history newest-first, from `HEAD` by default
-- `grove commit -m <message>` — snapshot the project and move the current branch to the new commit
+- `grove commit -m <message>` — commit what is staged and move the current branch to the new commit
 - `grove branch [<name>]` — list branches, or create one at the current commit
 - `grove rev-parse <rev>` — turn `HEAD`, a branch name or a short ID into a full ID
 - `grove help [<command>]` — list commands or show usage for a command
 
-`.git` and `.grove` folders are never included in a snapshot. Until `.groveignore` arrives (Phase 7), `commit` includes every other file in the project.
+Only added files are committed. `.git` and `.grove` folders are never added, and links are skipped. Until `.groveignore` arrives (Phase 7), `grove add .` stages every other file in the project, including `.env` files and secrets. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it.
 
-Commands that change branches take `.grove/lock`. If a command crashed and left it behind, delete the file.
+The staging list is `.grove/grove-index`. A repository made by an earlier version has none, so Grove starts it from the current commit.
+
+Commands that change branches or the staging list take `.grove/lock`. If a command crashed and left it behind, delete the file.
 
 ## Roadmap
 
@@ -70,7 +75,7 @@ Commands that change branches take `.grove/lock`. If a command crashed and left 
 - [x] **Phase 3:** Directory snapshots and trees (`write-tree`, `ls-tree`)
 - [x] **Phase 4:** Commits and history (`commit-tree`, `log`)
 - [x] **Phase 5:** Branches, `HEAD`, `rev-parse`, and repository locking
-- [ ] **Phase 6:** Staging area (`add`, `rm --cached`, `ls-files --stage`)
+- [x] **Phase 6:** Staging area (`add`, `rm --cached`, `ls-files --stage`)
 - [ ] **Phase 7:** Working tree status (`status`, `status --short`) and `.groveignore`
 - [ ] **Phase 8:** Crash-safe branch switching (`checkout`, `checkout -b`)
 - [ ] **Phase 9:** Unified diff (`diff`, `diff --staged`, commit-to-commit)
