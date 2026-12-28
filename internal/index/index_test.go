@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/object"
@@ -173,5 +174,34 @@ func TestReadRefusesALinkedList(t *testing.T) {
 	_, err := index.Read(file)
 	if err == nil || errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "hunter2") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A file changed in the same instant the list was written can keep its size and
+// time, so such a time must not be trusted, even after a later rewrite.
+func TestReadForgetsTimesThatAreNotOlderThanTheList(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "grove-index")
+	listTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	entries := []index.Entry{
+		{Mode: object.ModeFile, ID: id, Size: 1, MTime: listTime.Add(-time.Second).UnixNano(), Path: "older"},
+		{Mode: object.ModeFile, ID: id, Size: 1, MTime: listTime.UnixNano(), Path: "same"},
+		{Mode: object.ModeFile, ID: id, Size: 1, MTime: listTime.Add(time.Second).UnixNano(), Path: "younger"},
+	}
+	if err := index.Write(file, entries); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(file, listTime, listTime); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := index.Read(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].MTime != entries[0].MTime || got[1].MTime != 0 || got[2].MTime != 0 {
+		t.Fatalf("got %+v", got)
+	}
+	if got[1].Size != 1 {
+		t.Fatalf("size lost: %+v", got[1])
 	}
 }

@@ -29,7 +29,7 @@ const FileName = "grove-index"
 const header = "grove-index 1"
 
 // Entry is one staged file. Size and MTime describe the file when it was added;
-// both are zero when the entry came from a commit.
+// MTime is 0 when there is no time to trust, and then Size means nothing.
 type Entry struct {
 	Mode  string
 	ID    string
@@ -56,6 +56,15 @@ func Read(file string) ([]Entry, error) {
 	entries, err := parse(string(data))
 	if err != nil {
 		return nil, fmt.Errorf("damaged staging list %s: %w", file, err)
+	}
+	// A file changed in the same instant the list was written can keep the
+	// recorded size and time. Forgetting such times makes status read the file,
+	// and keeps doing so after the list is written again.
+	written := info.ModTime().UnixNano()
+	for i := range entries {
+		if entries[i].MTime >= written {
+			entries[i].MTime = 0
+		}
 	}
 	return entries, nil
 }
