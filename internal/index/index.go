@@ -1,0 +1,142 @@
+// Package index reads and writes the staging list, .grove/grove-index: what
+// goes into the next commit.
+//
+// The file is a version line followed by one line per file, sorted by path:
+//
+//	<mode> <blob ID> <size> <modified, Unix nanoseconds> "<path>"
+//
+// Paths are relative to the top of the project, use forward slashes and are
+// quoted as Go strings, so any file name fits on one line.
+package index
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/Nishanth1812/grove/internal/object"
+)
+
+// FileName is the staging list's name inside .grove. It is not "index", which
+// real Git would read as its own when a test renames .grove to .git.
+const FileName = "grove-index"
+
+const header = "grove-index 1"
+
+// Entry is one staged file. Size and MTime describe the file when it was added;
+// both are zero when the entry came from a commit.
+type Entry struct {
+	Mode  string
+	ID    string
+	Size  int64
+	MTime int64
+	Path  string
+}
+
+// Read loads the staging list. A missing file gives an os.ErrNotExist error.
+// The list is untrusted, so every line and path is validated.
+func Read(file string) ([]Entry, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("read staging list: %w", err)
+	}
+	entries, err := parse(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("damaged staging list %s: %w", file, err)
+	}
+	return entries, nil
+}
+
+func parse(data string) ([]Entry, error) {
+	lines := strings.Split(data, "\n")
+	if lines[0] != header {
+		return nil, fmt.Errorf("unsupported version line %q", lines[0])
+	}
+	if len(lines) < 2 || lines[len(lines)-1] != "" {
+		return nil, errors.New("the file is cut off")
+	}
+
+	var entries []Entry
+	for _, line := range lines[1 : len(lines)-1] {
+		fields := strings.SplitN(line, " ", 5)
+		if len(fields) != 5 || !strings.HasPrefix(fields[4], `"`) {
+			return nil, fmt.Errorf("bad line %q", line)
+		}
+		size, sizeErr := strconv.ParseInt(fields[2], 10, 64)
+		mtime, timeErr := strconv.ParseInt(fields[3], 10, 64)
+		path, pathErr := strconv.Unquote(fields[4])
+		if err := errors.Join(sizeErr, timeErr, pathErr); err != nil {
+			return nil, fmt.Errorf("bad line %q: %w", line, err)
+		}
+		entries = append(entries, Entry{Mode: fields[0], ID: fields[1], Size: size, MTime: mtime, Path: path})
+	}
+	return entries, check(entries)
+}
+
+// check reports whether entries, in path order, describe a real set of files.
+func check(entries []Entry) error {
+	files := make(map[string]bool, len(entries))
+	for i, e := range entries {
+		if e.Mode != object.ModeFile && e.Mode != object.ModeExec {
+			return fmt.Errorf("unsupported mode %q for %q", e.Mode, e.Path)
+		}
+		if raw, err := hex.DecodeString(e.ID); err != nil || len(raw) != 20 || e.ID != strings.ToLower(e.ID) {
+			return fmt.Errorf("invalid object ID %q for %q", e.ID, e.Path)
+		}
+		if e.Size < 0 {
+			return fmt.Errorf("negative size for %q", e.Path)
+		}
+		parts := strings.Split(e.Path, "/")
+		for j, part := range parts {
+			if err := object.ValidateEntryName(part); err != nil {
+				return fmt.Errorf("path %q: %w", e.Path, err)
+			}
+			if files[strings.Join(parts[:j], "/")] {
+				return fmt.Errorf("%q is listed as a file and as a folder", strings.Join(parts[:j], "/"))
+			}
+		}
+		if i > 0 && e.Path <= entries[i-1].Path {
+			return fmt.Errorf("%q is repeated or out of order", e.Path)
+		}
+		files[e.Path] = true
+	}
+	return nil
+}
+
+// Write replaces the staging list through a temporary file and a rename, so a
+// crash leaves either the old list or the new one.
+func Write(file string, entries []Entry) error {
+	sorted := slices.Clone(entries)
+	slices.SortFunc(sorted, func(a, b Entry) int { return strings.Compare(a.Path, b.Path) })
+	if err := check(sorted); err != nil {
+		return fmt.Errorf("write staging list: %w", err)
+	}
+
+	out := []byte(header + "\n")
+	for _, e := range sorted {
+		out = fmt.Appendf(out, "%s %s %d %d %s\n", e.Mode, e.ID, e.Size, e.MTime, strconv.Quote(e.Path))
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(file), ".tmp-*")
+	if err != nil {
+		return fmt.Errorf("write staging list: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // nothing to remove once renamed
+
+	_, err = tmp.Write(out)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return fmt.Errorf("write staging list: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), file); err != nil {
+		return fmt.Errorf("write staging list: %w", err)
+	}
+	return nil
+}
