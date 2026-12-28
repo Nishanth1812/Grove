@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;4 complete (repository init, blobs, trees, and commits).
+  <strong>Status:</strong> Early development &mdash; commits and branches work (Phases 0&ndash;5).
 </p>
 
 ---
@@ -50,7 +50,14 @@ Implemented commands so far:
 - `grove write-tree` — snapshot the working directory into blobs and trees
 - `grove ls-tree [-r] <tree-id>` — list entries in a tree object (recursively with `-r`)
 - `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` — create a commit object pointing to a tree
-- `grove log <commit-id>` — walk commit history newest-first
+- `grove log [<rev>]` — walk commit history newest-first, from `HEAD` by default
+- `grove commit -m <message>` — snapshot the project and move the current branch to the new commit
+- `grove branch [<name>]` — list branches, or create one at the current commit
+- `grove rev-parse <rev>` — turn `HEAD`, a branch name or a short ID into a full ID
+
+`.git` and `.grove` folders are never included in a snapshot. Until `.groveignore` arrives (Phase 7), `commit` includes every other file in the project.
+
+Commands that change branches take `.grove/lock`. If a command crashed and left it behind, delete the file.
 - `grove help [<command>]` — list commands or show usage for a command
 
 ## Roadmap
@@ -62,7 +69,7 @@ Implemented commands so far:
 - [x] **Phase 2:** Content-addressed blobs (`hash-object`, `cat-file`)
 - [x] **Phase 3:** Directory snapshots and trees (`write-tree`, `ls-tree`)
 - [x] **Phase 4:** Commits and history (`commit-tree`, `log`)
-- [ ] **Phase 5:** Branches, `HEAD`, `rev-parse`, and repository locking
+- [x] **Phase 5:** Branches, `HEAD`, `rev-parse`, and repository locking
 - [ ] **Phase 6:** Staging area (`add`, `rm --cached`, `ls-files --stage`)
 - [ ] **Phase 7:** Working tree status (`status`, `status --short`) and `.groveignore`
 - [ ] **Phase 8:** Crash-safe branch switching (`checkout`, `checkout -b`)
