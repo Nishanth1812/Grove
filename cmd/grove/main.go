@@ -35,7 +35,7 @@ var commands = []command{
 	{name: "add", usage: "grove add <path>...", summary: "Stage files for the next commit", run: runAdd},
 	{name: "rm", usage: "grove rm --cached <path>...", summary: "Remove files from the staging area", run: runRm},
 	{name: "ls-files", usage: "grove ls-files --stage", summary: "Show staged files", run: runLsFiles},
-	{name: "status", summary: "Show the working tree status"},
+	{name: "status", usage: "grove status [--short]", summary: "Show the working tree status", run: runStatus},
 	{name: "checkout", summary: "Switch branches or create a new branch"},
 	{name: "diff", summary: "Show line-by-line changes"},
 	{name: "merge-base", summary: "Find the common ancestor of two commits"},
