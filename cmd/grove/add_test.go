@@ -354,3 +354,23 @@ func TestLsFilesErrors(t *testing.T) {
 		}
 	}
 }
+
+// A link above the project, like /var on macOS, still leads to its files.
+func TestPathsThatReachTheProjectThroughALink(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("dir/a.txt", []byte("a\n"))
+	env.WriteFile("b.txt", []byte("b\n"))
+	alias := filepath.Join(t.TempDir(), "alias")
+	linkFolder(t, env.Dir, alias)
+
+	env.MustRunGrove("add", filepath.Join(alias, "dir", "a.txt"))
+	if got := staged(env); got != "dir/a.txt" {
+		t.Fatalf("listed %q", got)
+	}
+	env.MustRunGrove("rm", "--cached", filepath.Join(alias, "dir", "a.txt"))
+	env.MustRunGrove("add", alias)
+	if got := staged(env); got != "b.txt dir/a.txt" {
+		t.Fatalf("listed %q", got)
+	}
+}

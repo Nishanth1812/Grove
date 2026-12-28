@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/object"
@@ -20,15 +21,42 @@ func FileMode(mode os.FileMode) string {
 	return object.ModeFile
 }
 
+// Rel returns target, an absolute path, relative to the project at top. The
+// path may reach the project through a link above it, as /var does on macOS.
+func Rel(top, target string) (string, error) {
+	if rel, err := filepath.Rel(top, target); err == nil && filepath.IsLocal(rel) {
+		return rel, nil
+	}
+	outside := fmt.Errorf("%s is outside the project %s", target, top)
+	topInfo, err := os.Stat(top)
+	if err != nil {
+		return "", err
+	}
+	var parents []string // target and the folders above it
+	for dir := filepath.Clean(target); ; dir = filepath.Dir(dir) {
+		parents = append(parents, dir)
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	// Highest first, so that links inside the project are not followed.
+	for _, dir := range slices.Backward(parents) {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, topInfo) {
+			return filepath.Rel(dir, target)
+		}
+	}
+	return "", outside
+}
+
 // Locate finds target, an absolute path, in the project at top. It returns the
 // path relative to top with forward slashes ("" for top itself), spelled as it
 // is on disk, and the file's details, which are nil if nothing is there.
 // It refuses paths outside the project, inside repository folders, or reached
 // through a linked folder.
 func Locate(top, target string) (string, os.FileInfo, error) {
-	rel, err := filepath.Rel(top, target)
-	if err != nil || !filepath.IsLocal(rel) {
-		return "", nil, fmt.Errorf("%s is outside the project %s", target, top)
+	rel, err := Rel(top, target)
+	if err != nil {
+		return "", nil, err
 	}
 	if rel == "." {
 		info, err := os.Lstat(top)

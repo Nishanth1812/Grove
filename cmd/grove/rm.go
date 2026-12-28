@@ -47,9 +47,9 @@ func runRm(c *cli, args []string) error {
 	remove := make(map[string]bool)
 	for _, arg := range args[1:] {
 		full := c.resolvePath(arg)
-		rel, err := filepath.Rel(r.WorkTree, full)
-		if err != nil || !filepath.IsLocal(rel) {
-			return fmt.Errorf("%s is outside the project %s", arg, r.WorkTree)
+		rel, err := worktree.Rel(r.WorkTree, full)
+		if err != nil {
+			return err
 		}
 		rel = filepath.ToSlash(rel)
 		if !listed[rel] {
