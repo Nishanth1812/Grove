@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> Early development &mdash; commits and branches work (Phases 0&ndash;5).
+  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;5 complete (repository init, blobs, trees, commits, and branches).
 </p>
 
 ---
