@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;6 complete (repository init, blobs, trees, commits, branches, and the staging area).
+  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;7 complete (repository init, blobs, trees, commits, branches, the staging area, and status).
 </p>
 
 ---
@@ -50,6 +50,7 @@ Implemented commands so far:
 - `grove add <path>...` — stage files or folders for the next commit; `add` on a deleted path unstages it
 - `grove rm --cached <path>...` — unstage files without touching them on disk
 - `grove ls-files --stage` — list what is staged, in the same layout as Git
+- `grove status [--short]` — show what is staged, changed and untracked; `--short` matches `git status --porcelain`
 - `grove write-tree` — turn the staging list into tree objects
 - `grove ls-tree [-r] <tree-id>` — list entries in a tree object (recursively with `-r`)
 - `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` — create a commit object pointing to a tree
@@ -59,7 +60,22 @@ Implemented commands so far:
 - `grove rev-parse <rev>` — turn `HEAD`, a branch name or a short ID into a full ID
 - `grove help [<command>]` — list commands or show usage for a command
 
-Only added files are committed. `.git` and `.grove` folders are never added, and links are skipped. Until `.groveignore` arrives (Phase 7), `grove add .` stages every other file in the project, including `.env` files and secrets. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it.
+Only added files are committed. `.git` and `.grove` folders are never added, and links are skipped. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it.
+
+### Ignoring files
+
+A `.groveignore` file in the project's top folder lists what Grove should not track, so that `grove add .` leaves it out:
+
+```
+# secrets and build output
+.env
+*.log
+build/
+```
+
+Each line matches a file or folder name anywhere in the project; a trailing slash means folders only. `*` and `?` work. Unlike Git, a line with a slash elsewhere (`/dist`, `docs/*.md`) or starting with `!` is not supported, and Grove warns that it ignores nothing. Ignoring only hides untracked files: a file that is already staged stays tracked. Save the file as UTF-8. Without one, `grove add .` stages everything, including `.env` files and secrets.
+
+`status` does not detect renames (a moved file shows as deleted and new), and shows paths from the top of the project.
 
 The staging list is `.grove/grove-index`. A repository made by an earlier version has none, so Grove starts it from the current commit.
 
@@ -76,7 +92,7 @@ Commands that change branches or the staging list take `.grove/lock`. If a comma
 - [x] **Phase 4:** Commits and history (`commit-tree`, `log`)
 - [x] **Phase 5:** Branches, `HEAD`, `rev-parse`, and repository locking
 - [x] **Phase 6:** Staging area (`add`, `rm --cached`, `ls-files --stage`)
-- [ ] **Phase 7:** Working tree status (`status`, `status --short`) and `.groveignore`
+- [x] **Phase 7:** Working tree status (`status`, `status --short`) and `.groveignore`
 - [ ] **Phase 8:** Crash-safe branch switching (`checkout`, `checkout -b`)
 - [ ] **Phase 9:** Unified diff (`diff`, `diff --staged`, commit-to-commit)
 - [ ] **Phase 10:** Three-way merge, `merge-base`, `diff3` conflict markers, and `merge --abort`
