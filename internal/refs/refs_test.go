@@ -1,0 +1,173 @@
+package refs_test
+
+import (
+	"errors"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/Nishanth1812/grove/internal/object"
+	"github.com/Nishanth1812/grove/internal/refs"
+	"github.com/Nishanth1812/grove/internal/repo"
+)
+
+const (
+	idA = "1111111111111111111111111111111111111111"
+	idB = "2222222222222222222222222222222222222222"
+)
+
+func newRepo(t *testing.T) *repo.Repo {
+	t.Helper()
+	r, err := repo.Init(t.TempDir())
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	return r
+}
+
+func readHead(t *testing.T, r *repo.Repo) refs.Head {
+	t.Helper()
+	head, err := refs.ReadHead(r)
+	if err != nil {
+		t.Fatalf("ReadHead failed: %v", err)
+	}
+	return head
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	must(t, err)
+	return string(data)
+}
+
+func TestHeadOnBranch(t *testing.T) {
+	r := newRepo(t)
+
+	head := readHead(t, r)
+	if head.Branch != "main" || head.ID != "" {
+		t.Fatalf("fresh HEAD = %+v, want unborn main", head)
+	}
+
+	must(t, refs.UpdateHead(r, head, idA))
+	if got := readFile(t, r.Path("refs", "heads", "main")); got != idA+"\n" {
+		t.Fatalf("branch file = %q", got)
+	}
+
+	must(t, refs.CreateBranch(r, "feature/login", idA))
+	must(t, refs.UpdateHead(r, readHead(t, r), idB))
+
+	if head := readHead(t, r); head.ID != idB {
+		t.Fatalf("HEAD = %+v, want %s", head, idB)
+	}
+	other, err := refs.ReadBranch(r, "feature/login")
+	must(t, err)
+	if other != idA {
+		t.Fatalf("other branch moved to %s", other)
+	}
+	if got := readFile(t, r.Path("HEAD")); got != "ref: refs/heads/main\n" {
+		t.Fatalf("HEAD file = %q", got)
+	}
+}
+
+func TestDetachedHead(t *testing.T) {
+	r := newRepo(t)
+	must(t, os.WriteFile(r.Path("HEAD"), []byte(idA+"\n"), 0o644))
+
+	head := readHead(t, r)
+	if head.Branch != "" || head.ID != idA {
+		t.Fatalf("HEAD = %+v, want detached at %s", head, idA)
+	}
+	must(t, refs.UpdateHead(r, head, idB))
+	if got := readFile(t, r.Path("HEAD")); got != idB+"\n" {
+		t.Fatalf("HEAD file = %q", got)
+	}
+}
+
+func TestDamagedRefs(t *testing.T) {
+	for _, content := range []string{"", "junk\n", "ref: refs/heads/../../x\n", "ref: refs/tags/v1\n"} {
+		r := newRepo(t)
+		must(t, os.WriteFile(r.Path("HEAD"), []byte(content), 0o644))
+		if _, err := refs.ReadHead(r); err == nil {
+			t.Errorf("HEAD %q: expected an error", content)
+		}
+	}
+
+	r := newRepo(t)
+	must(t, os.WriteFile(r.Path("refs", "heads", "main"), []byte("junk\n"), 0o644))
+	if _, err := refs.ReadHead(r); err == nil {
+		t.Error("damaged branch file: expected an error")
+	}
+}
+
+func TestCreateAndListBranches(t *testing.T) {
+	r := newRepo(t)
+	for _, name := range []string{"main", "a-b", "a/b"} {
+		must(t, refs.CreateBranch(r, name, idA))
+	}
+	// A temporary file left by a crash is not a branch.
+	must(t, os.WriteFile(r.Path("refs", "heads", ".tmp-1"), []byte(idA), 0o644))
+
+	names, err := refs.ListBranches(r)
+	must(t, err)
+	if want := []string{"a-b", "a/b", "main"}; !slices.Equal(names, want) {
+		t.Fatalf("branches = %v, want %v", names, want)
+	}
+
+	if err := refs.CreateBranch(r, "main", idB); !errors.Is(err, refs.ErrBranchExists) {
+		t.Fatalf("duplicate: %v", err)
+	}
+	for _, name := range []string{"a", "main/sub", "a/b/c"} {
+		if err := refs.CreateBranch(r, name, idB); !errors.Is(err, refs.ErrBranchExists) {
+			t.Errorf("%q should clash with an existing branch, got %v", name, err)
+		}
+	}
+	if got := readFile(t, r.Path("refs", "heads", "main")); got != idA+"\n" {
+		t.Fatalf("refused creation changed main to %q", got)
+	}
+}
+
+func TestBranchNames(t *testing.T) {
+	bad := []string{"", "-x", "a b", "a..b", "a@{b", "@", "HEAD", "a~1", "a^", "a:b", "a?", "a*", "a[", `a\b`,
+		"/a", "a/", "a//b", ".a", "a/.b", "a.", "a.lock", "a.lock/b", "a\tb", "..", "a/..", "nul", ".git"}
+	for _, name := range bad {
+		if err := refs.ValidateBranchName(name); !errors.Is(err, refs.ErrInvalidBranchName) {
+			t.Errorf("%q: expected ErrInvalidBranchName, got %v", name, err)
+		}
+	}
+	for _, name := range []string{"main", "feature/login", "v1.2", "fix-3", "ünïcode"} {
+		if err := refs.ValidateBranchName(name); err != nil {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}
+
+func TestResolve(t *testing.T) {
+	r := newRepo(t)
+	if _, err := refs.Resolve(r, "HEAD"); !errors.Is(err, refs.ErrNoCommits) {
+		t.Fatalf("unborn HEAD: %v", err)
+	}
+
+	blob, err := object.Write(r.Path("objects"), object.TypeBlob, []byte("x"))
+	must(t, err)
+	must(t, refs.UpdateHead(r, readHead(t, r), idA))
+
+	for rev, want := range map[string]string{"HEAD": idA, "main": idA, blob: blob, blob[:6]: blob} {
+		got, err := refs.Resolve(r, rev)
+		if err != nil || got != want {
+			t.Errorf("Resolve(%q) = %q, %v; want %q", rev, got, err, want)
+		}
+	}
+	for _, rev := range []string{"nope", idB, "../HEAD", ""} {
+		if _, err := refs.Resolve(r, rev); !errors.Is(err, refs.ErrUnknownRevision) {
+			t.Errorf("Resolve(%q): expected ErrUnknownRevision, got %v", rev, err)
+		}
+	}
+}

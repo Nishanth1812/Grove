@@ -1,0 +1,220 @@
+// Package refs reads and writes HEAD and branch files.
+package refs
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"unicode"
+
+	"github.com/Nishanth1812/grove/internal/object"
+	"github.com/Nishanth1812/grove/internal/repo"
+)
+
+const (
+	symbolicPrefix = "ref: "
+	headsPrefix    = "refs/heads/"
+)
+
+var (
+	ErrNoCommits         = errors.New("no commits yet")
+	ErrBranchExists      = errors.New("branch already exists")
+	ErrInvalidBranchName = errors.New("invalid branch name")
+	ErrUnknownRevision   = errors.New("unknown revision")
+)
+
+// Head is what .grove/HEAD points at.
+type Head struct {
+	Branch string // empty when HEAD is detached
+	ID     string // empty before the branch's first commit
+}
+
+// ReadHead reads HEAD and, when it names a branch, that branch's commit ID.
+func ReadHead(r *repo.Repo) (Head, error) {
+	data, err := os.ReadFile(r.Path("HEAD"))
+	if err != nil {
+		return Head{}, fmt.Errorf("read HEAD: %w", err)
+	}
+	line := strings.TrimRight(string(data), "\r\n")
+
+	target, symbolic := strings.CutPrefix(line, symbolicPrefix)
+	if !symbolic {
+		if !isID(line) {
+			return Head{}, errors.New("HEAD is damaged: expected a branch or a commit ID")
+		}
+		return Head{ID: line}, nil
+	}
+
+	name, ok := strings.CutPrefix(target, headsPrefix)
+	if !ok || ValidateBranchName(name) != nil {
+		return Head{}, errors.New("HEAD is damaged: it does not name a valid branch")
+	}
+	id, err := ReadBranch(r, name)
+	if err != nil {
+		return Head{}, err
+	}
+	return Head{Branch: name, ID: id}, nil
+}
+
+// UpdateHead records id as the new tip: on the current branch, or in HEAD
+// itself when detached. The caller holds the repository lock.
+func UpdateHead(r *repo.Repo, head Head, id string) error {
+	if head.Branch == "" {
+		return writeRef(r.Path("HEAD"), id)
+	}
+	return writeRef(branchPath(r, head.Branch), id)
+}
+
+// ReadBranch returns the commit ID of a branch, or "" if there is no such branch.
+func ReadBranch(r *repo.Repo, name string) (string, error) {
+	if err := ValidateBranchName(name); err != nil {
+		return "", err
+	}
+	path := branchPath(r, name)
+	info, err := os.Stat(path)
+	// ENOTDIR: a shorter branch name is a file where this one needs a folder.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && info.IsDir()) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read branch %s: %w", name, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read branch %s: %w", name, err)
+	}
+	id := strings.TrimRight(string(data), "\r\n")
+	if !isID(id) {
+		return "", fmt.Errorf("branch %s is damaged: expected a commit ID", name)
+	}
+	return id, nil
+}
+
+// CreateBranch adds a branch at id. The caller holds the repository lock.
+func CreateBranch(r *repo.Repo, name, id string) error {
+	if err := ValidateBranchName(name); err != nil {
+		return err
+	}
+	if _, err := os.Stat(branchPath(r, name)); err == nil {
+		return fmt.Errorf("%w: %s (or branches under %s/)", ErrBranchExists, name, name)
+	}
+	parts := strings.Split(name, "/")
+	for i := 1; i < len(parts); i++ {
+		prefix := strings.Join(parts[:i], "/")
+		if info, err := os.Stat(branchPath(r, prefix)); err == nil && !info.IsDir() {
+			return fmt.Errorf("%w: %s, so %s cannot be created", ErrBranchExists, prefix, name)
+		}
+	}
+	return writeRef(branchPath(r, name), id)
+}
+
+// ListBranches returns all branch names in byte order.
+func ListBranches(r *repo.Repo) ([]string, error) {
+	root := r.Path("refs", "heads")
+	var names []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		// Skips temporary files left behind by a crash.
+		if name := filepath.ToSlash(rel); ValidateBranchName(name) == nil {
+			names = append(names, name)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list branches: %w", err)
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// ValidateBranchName applies Git's branch naming rules, plus Grove's path
+// safety rules to each slash-separated part.
+func ValidateBranchName(name string) error {
+	bad := name == "HEAD" || name == "@" ||
+		strings.HasPrefix(name, "-") || strings.HasSuffix(name, ".") ||
+		strings.Contains(name, "..") || strings.Contains(name, "@{") ||
+		strings.ContainsAny(name, " ~^:?*[") || strings.ContainsFunc(name, unicode.IsControl)
+	for _, part := range strings.Split(name, "/") {
+		bad = bad || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") ||
+			object.ValidateEntryName(part) != nil
+	}
+	if bad {
+		return fmt.Errorf("%w: %q", ErrInvalidBranchName, name)
+	}
+	return nil
+}
+
+// Resolve turns HEAD, a branch name, a full ID or a unique short ID into a
+// full object ID, trying them in that order.
+func Resolve(r *repo.Repo, rev string) (string, error) {
+	if rev == "HEAD" {
+		head, err := ReadHead(r)
+		if err != nil {
+			return "", err
+		}
+		if head.ID == "" {
+			return "", ErrNoCommits
+		}
+		return head.ID, nil
+	}
+
+	if ValidateBranchName(rev) == nil {
+		id, err := ReadBranch(r, rev)
+		if err != nil || id != "" {
+			return id, err
+		}
+	}
+
+	id, err := object.Resolve(r.Path("objects"), rev)
+	if errors.Is(err, object.ErrNotFound) || errors.Is(err, object.ErrInvalidID) {
+		return "", fmt.Errorf("%w: %q not found", ErrUnknownRevision, rev)
+	}
+	return id, err
+}
+
+func branchPath(r *repo.Repo, name string) string {
+	return r.Path("refs", "heads", filepath.FromSlash(name))
+}
+
+func isID(s string) bool {
+	_, err := hex.DecodeString(s)
+	return err == nil && len(s) == 40 && s == strings.ToLower(s)
+}
+
+// writeRef replaces a ref file through a temporary file and a rename, so a
+// crash leaves either the old ID or the new one.
+func writeRef(path, id string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("write ref: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return fmt.Errorf("write ref: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // nothing to remove once renamed
+
+	_, err = tmp.WriteString(id + "\n")
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return fmt.Errorf("write ref: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("write ref: %w", err)
+	}
+	return nil
+}
