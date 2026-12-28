@@ -58,11 +58,11 @@ func ReadIgnore(top string, warn io.Writer) (Ignore, error) {
 			continue
 		}
 		glob, dirOnly := strings.CutSuffix(line, "/")
-		if _, err := path.Match(glob, ""); err != nil || strings.HasPrefix(glob, "!") || strings.Contains(glob, "/") {
+		if _, err := path.Match(glob, ""); err != nil || glob == "" || strings.HasPrefix(glob, "!") || strings.Contains(glob, "/") {
 			fmt.Fprintf(warn, "warning: %s: unsupported line %q ignores nothing; use a file or folder name\n", IgnoreFile, line)
 			continue
 		}
-		ig.patterns = append(ig.patterns, pattern{foldCase(glob), dirOnly})
+		ig.patterns = append(ig.patterns, pattern{glob, dirOnly})
 	}
 	return ig, nil
 }
@@ -83,20 +83,22 @@ func (ig Ignore) Ignored(rel string, isDir bool) bool {
 }
 
 func (ig Ignore) match(name string, isDir bool) bool {
-	name = foldCase(name)
 	for _, p := range ig.patterns {
 		if p.dirOnly && !isDir {
 			continue
 		}
-		if ok, _ := path.Match(p.glob, name); ok {
+		// Both ways, because lowering a range such as [Z-a] can empty it.
+		exact, _ := path.Match(p.glob, name)
+		folded, _ := path.Match(foldCase(p.glob), foldCase(name))
+		if exact || folded {
 			return true
 		}
 	}
 	return false
 }
 
-// foldCase makes patterns ignore letter case where file systems usually do,
-// as Git does there.
+// foldCase makes names compare without letter case where file systems usually
+// ignore it, as Git does there.
 func foldCase(s string) string {
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		return strings.ToLower(s)

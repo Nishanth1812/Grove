@@ -118,3 +118,18 @@ func TestReadIgnoreMissingAndUnreadable(t *testing.T) {
 		t.Fatalf("followed a link: %v %s", err, warn.String())
 	}
 }
+
+// Every line either works or is warned about.
+func TestIgnoreWarnsRatherThanSilentlyMatchingNothing(t *testing.T) {
+	var warn bytes.Buffer
+	ig := readIgnore(t, "/\n", &warn)
+	if !strings.Contains(warn.String(), `"/"`) {
+		t.Errorf("no warning for a lone slash: %q", warn.String())
+	}
+
+	warn.Reset()
+	ig = readIgnore(t, "[Z-a]\n", &warn) // valid only until letter case is folded
+	if !ig.Ignored("a", false) && !strings.Contains(warn.String(), "[Z-a]") {
+		t.Errorf("silently ignores nothing")
+	}
+}
