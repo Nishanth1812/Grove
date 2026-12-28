@@ -3,6 +3,7 @@ package worktree_test
 import (
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -139,5 +140,62 @@ func writeData(t *testing.T, path, data string) {
 	writeFile(t, path) // makes the folders
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Where letter case matters, a name that differs only in case is another file,
+// even if it is a hard link to a listed one.
+func TestCompareHardLinkThatDiffersInCaseIsUntracked(t *testing.T) {
+	top := t.TempDir()
+	e := put(t, top, "a.txt", "x")
+	if err := os.Link(filepath.Join(top, "a.txt"), filepath.Join(top, "A.txt")); err != nil {
+		t.Skipf("no second name for the file: %v", err)
+	}
+	st := compare(t, top, []index.Entry{e}, []index.Entry{e}, "")
+	if !slices.Equal(st.Untracked, []string{"A.txt"}) || len(st.Changes) != 0 {
+		t.Fatalf("untracked %v, changes %+v", st.Untracked, st.Changes)
+	}
+}
+
+// A list from Linux can hold two names that differ only in case.
+func TestCompareIsTheSameEveryTime(t *testing.T) {
+	top := t.TempDir()
+	put(t, top, "A.txt", "one")
+	staged := []index.Entry{entry(t, "A.TXT", "two"), entry(t, "a.txt", "one")}
+	first := compare(t, top, nil, staged, "")
+	for range 30 {
+		st := compare(t, top, nil, staged, "")
+		if !slices.Equal(st.Changes, first.Changes) || !slices.Equal(st.Untracked, first.Untracked) {
+			t.Fatalf("got %+v, then %+v", first, st)
+		}
+	}
+}
+
+func TestCompareDoesNotFollowAFolderThatBecameALink(t *testing.T) {
+	top, outside := t.TempDir(), t.TempDir()
+	e := put(t, top, "dir/a.txt", "x")
+	writeData(t, filepath.Join(outside, "a.txt"), "x")
+	if err := os.RemoveAll(filepath.Join(top, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	linkDir(t, outside, filepath.Join(top, "dir"))
+
+	st := compare(t, top, []index.Entry{e}, []index.Entry{e}, "")
+	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'D'}}
+	if !slices.Equal(st.Changes, want) {
+		t.Fatalf("changes %+v", st.Changes)
+	}
+}
+
+func linkDir(t *testing.T, target, link string) {
+	t.Helper()
+	var err error
+	if runtime.GOOS == "windows" {
+		err = exec.Command("cmd", "/c", "mklink", "/J", link, target).Run()
+	} else {
+		err = os.Symlink(target, link)
+	}
+	if err != nil {
+		t.Fatalf("link %s: %v", link, err)
 	}
 }

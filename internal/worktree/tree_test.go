@@ -87,6 +87,12 @@ func TestFilesLeavesOutIgnoredButNotListedFiles(t *testing.T) {
 	for _, f := range files {
 		got = append(got, f.Path+"="+f.Listed)
 	}
+	for _, f := range files {
+		// Only listed files are looked at any further.
+		if (f.Info != nil) != (f.Listed != "") {
+			t.Errorf("%s: info %v", f.Path, f.Info)
+		}
+	}
 	want := []string{"b.txt=", "keep.log=keep.log", "out/listed=out/listed"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)

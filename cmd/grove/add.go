@@ -49,6 +49,11 @@ func runAdd(c *cli, args []string) error {
 	// Arguments may repeat or overlap, so deleted paths are looked up in the
 	// list as it was before any of them.
 	before := entries
+	paths := make([]string, len(before))
+	for i, e := range before {
+		paths[i] = e.Path
+	}
+	tracked := worktree.NewListed(paths)
 	listed := func(rel string) bool {
 		return slices.ContainsFunc(before, func(e index.Entry) bool { return under(e.Path, rel) })
 	}
@@ -57,7 +62,7 @@ func runAdd(c *cli, args []string) error {
 		if err != nil {
 			return err
 		}
-		if info != nil && !listed(rel) && ignore.Ignored(rel, info.IsDir()) {
+		if info != nil && ignore.Ignored(rel, info.IsDir()) && !tracked.Has(r.WorkTree, rel, info) {
 			return fmt.Errorf("%s is ignored by %s; remove or change that line to add it", arg, worktree.IgnoreFile)
 		}
 		var files []string
@@ -74,11 +79,7 @@ func runAdd(c *cli, args []string) error {
 				}
 			}
 		case info.IsDir():
-			var paths []string
-			for _, e := range entries {
-				paths = append(paths, e.Path)
-			}
-			found, err := worktree.Files(r.WorkTree, rel, ignore, worktree.NewListed(paths), c.stderr)
+			found, err := worktree.Files(r.WorkTree, rel, ignore, tracked, c.stderr)
 			if err != nil {
 				return err
 			}

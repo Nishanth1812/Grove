@@ -585,3 +585,48 @@ func TestAddRefusesAnIgnoredPathByName(t *testing.T) {
 		t.Fatalf("no warning: %q", res.Stderr)
 	}
 }
+
+// A listed folder does not make an ignored file of the same name listed.
+func TestAddRefusesAnIgnoredFileThatReplacedAListedFolder(t *testing.T) {
+	p := newPair(t)
+	p.write("foo/bar", "v\n")
+	p.add(".")
+	p.ignore("foo\n")
+	p.remove("foo")
+	p.write("foo", "secret\n")
+
+	if res := p.git.RunGit("add", "foo"); res.ExitCode == 0 {
+		t.Fatal("expected Git to refuse")
+	}
+	res := p.grove.RunGrove("add", "foo")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "ignored") {
+		t.Fatalf("exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	// Git still unlists foo/bar here; in Grove a failed add changes nothing.
+	if got := staged(p.grove); got != "foo/bar" {
+		t.Fatalf("listed %q", got)
+	}
+}
+
+func TestAddByNameAfterAnIgnoredListedPathChangedLetterCase(t *testing.T) {
+	for _, path := range []string{"Tracked.log", "Out", "Out/tracked.txt"} {
+		env := testutil.New(t)
+		env.MustRunGrove("init")
+		env.WriteFile("tracked.log", []byte("v1\n"))
+		env.WriteFile("out/tracked.txt", []byte("v1\n"))
+		env.MustRunGrove("add", ".")
+		if _, err := os.Stat(filepath.Join(env.Dir, "OUT")); err != nil {
+			t.Skip("this file system tells letter cases apart")
+		}
+		env.WriteFile(".groveignore", []byte("*.log\nout/\n"))
+		for old, renamed := range map[string]string{"tracked.log": "Tracked.log", "out": "Out"} {
+			if err := os.Rename(filepath.Join(env.Dir, old), filepath.Join(env.Dir, renamed)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if res := env.RunGrove("add", path); res.ExitCode != 0 {
+			t.Errorf("add %s: %s", path, res.Stderr)
+		}
+	}
+}

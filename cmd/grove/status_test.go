@@ -82,6 +82,8 @@ func TestStatusMatchesRealGit(t *testing.T) {
 	p.remove("deep/er/c.txt")
 	p.write("new/folder/x.txt", "x\n")
 	p.write("new/y.txt", "y\n")
+	p.write("staged name.txt", "s\n")
+	p.add("staged name.txt")
 	p.write("dir/extra.txt", "e\n")
 	p.write("dir/sub/z.txt", "z\n")
 	p.write("with space.txt", "s\n")
@@ -90,7 +92,7 @@ func TestStatusMatchesRealGit(t *testing.T) {
 	p.write("build/out.bin", "o\n")
 	p.write("only-ignored/n.log", "n\n")
 	got := p.sameStatus()
-	for _, line := range []string{"MM both.txt", " M tracked.log", "AD added-then-gone.txt", "D  unlisted.txt", "?? unlisted.txt", "?? new/", `?? "with space.txt"`} {
+	for _, line := range []string{"MM both.txt", " M tracked.log", "AD added-then-gone.txt", "D  unlisted.txt", "?? unlisted.txt", "?? new/", `?? "with space.txt"`, `A  "staged name.txt"`} {
 		if !strings.Contains(got, line+"\n") {
 			t.Errorf("missing %q in:\n%s", line, got)
 		}
@@ -147,6 +149,14 @@ func TestStatusLongFormat(t *testing.T) {
 		"\nUntracked files:\n\tother/\n"
 	if out := env.MustRunGrove("status").Stdout; out != want {
 		t.Fatalf("got:\n%q\nwant:\n%q", out, want)
+	}
+
+	// A repository made before there was a staging list reads it from the commit.
+	if err := os.Remove(filepath.Join(env.Dir, ".grove", index.FileName)); err != nil {
+		t.Fatal(err)
+	}
+	if out := env.MustRunGrove("status", "--short").Stdout; out != " D gone.txt\n M kept.txt\n?? \"new file.txt\"\n?? other/\n" {
+		t.Fatalf("without a list:\n%s", out)
 	}
 
 	head := strings.TrimSpace(env.MustRunGrove("rev-parse", "HEAD").Stdout)

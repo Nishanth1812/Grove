@@ -31,7 +31,11 @@ type Status struct {
 // current commit and its staging list. It writes nothing.
 func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Writer) (Status, error) {
 	before, listedAt := byPath(committed), byPath(staged)
-	listed := NewListed(slices.Collect(maps.Keys(listedAt)))
+	paths := make([]string, len(staged))
+	for i, e := range staged {
+		paths[i] = e.Path // in list order, so that the result never varies
+	}
+	listed := NewListed(paths)
 	files, err := Files(top, "", ig, listed, warn)
 	if err != nil {
 		return Status{}, err
@@ -49,9 +53,9 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 	}
 	st.Untracked = slices.Sorted(maps.Keys(untracked))
 
-	paths := maps.Clone(before)
-	maps.Copy(paths, listedAt)
-	for _, path := range slices.Sorted(maps.Keys(paths)) {
+	either := maps.Clone(before)
+	maps.Copy(either, listedAt)
+	for _, path := range slices.Sorted(maps.Keys(either)) {
 		old, inCommit := before[path]
 		e, inList := listedAt[path]
 		c := Change{Path: path, Staged: ' ', Unstaged: ' '}

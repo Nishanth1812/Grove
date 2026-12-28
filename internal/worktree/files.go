@@ -125,9 +125,9 @@ func nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
 
 // File is one regular file found in the project.
 type File struct {
-	Path   string // as on disk, relative to the top, with forward slashes
-	Listed string // how the staging list spells it; "" if it is not listed
-	Info   os.FileInfo
+	Path   string      // as on disk, relative to the top, with forward slashes
+	Listed string      // how the staging list spells it; "" if it is not listed
+	Info   os.FileInfo // only for listed files
 }
 
 // Listed looks up the files of a staging list, and the folders that hold them.
@@ -150,9 +150,17 @@ func NewListed(paths []string) Listed {
 	return l
 }
 
+// Has reports whether the file or folder at rel, with these details, is listed
+// or holds listed files. A file is not listed just because files were listed
+// under a folder of that name.
+func (l Listed) Has(top, rel string, info os.FileInfo) bool {
+	details := func() (os.FileInfo, error) { return info, nil }
+	return info.IsDir() && l.dirs.find(top, rel, details) != "" || l.files.find(top, rel, details) != ""
+}
+
 type pathSet struct {
 	exact  map[string]bool
-	folded map[string]string // lower-case path to path
+	folded map[string]string // path to path, letter case folded where names ignore it
 }
 
 func newPathSet() pathSet {
@@ -161,16 +169,17 @@ func newPathSet() pathSet {
 
 func (s pathSet) add(p string) {
 	s.exact[p] = true
-	s.folded[strings.ToLower(p)] = p
+	s.folded[foldCase(p)] = p
 }
 
 // find returns how the set spells the file or folder that is on disk at rel, or
-// "". On Windows and macOS the spellings can differ in letter case.
+// "". On Windows and macOS the spellings can differ in letter case; elsewhere
+// such a name is another file.
 func (s pathSet) find(top, rel string, info func() (os.FileInfo, error)) string {
 	if s.exact[rel] {
 		return rel
 	}
-	other, ok := s.folded[strings.ToLower(rel)]
+	other, ok := s.folded[foldCase(rel)]
 	if !ok {
 		return ""
 	}
@@ -235,11 +244,15 @@ func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored b
 		case !de.Type().IsRegular():
 			fmt.Fprintf(warn, "warning: skipping unsupported file %s\n", rel)
 		default:
-			info, err := de.Info()
-			if err != nil {
-				return nil, err
+			file := File{Path: rel, Listed: as}
+			// Outside Windows each of these is a system call, so only listed
+			// files get one.
+			if as != "" {
+				if file.Info, err = de.Info(); err != nil {
+					return nil, err
+				}
 			}
-			files = append(files, File{Path: rel, Listed: as, Info: info})
+			files = append(files, file)
 		}
 	}
 	return files, nil
