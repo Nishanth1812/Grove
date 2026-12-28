@@ -6,13 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/Nishanth1812/grove/internal/object"
 )
 
 // WriteTree walks workTree bottom-up, storing regular files as blobs and
 // non-empty subdirectories as trees in objectsDir, and returns the root tree ID.
-// It skips .grove, empty folders, and unsupported entries such as symbolic links.
+// It skips .grove, .git, empty folders, and unsupported entries such as symbolic links.
 func WriteTree(workTree, objectsDir string, warn io.Writer) (string, error) {
 	id, _, err := writeDir(workTree, "", objectsDir, warn)
 	return id, err
@@ -27,7 +28,8 @@ func writeDir(dir, relPrefix, objectsDir string, warn io.Writer) (string, bool, 
 	var entries []object.TreeEntry
 	for _, de := range dirEntries {
 		name := de.Name()
-		if name == ".grove" {
+		// Repository metadata is never tracked, whatever its letter case.
+		if strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git") {
 			continue
 		}
 

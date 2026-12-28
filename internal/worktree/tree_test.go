@@ -159,3 +159,30 @@ func readTreeMap(t *testing.T, objectsDir, treeID string) map[string]object.Tree
 	}
 	return m
 }
+
+func TestWriteTreeSkipsRepositoryFolders(t *testing.T) {
+	dir := t.TempDir()
+	r, err := repo.Init(dir)
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+
+	writeFile(t, filepath.Join(dir, "a.txt"), []byte("a\n"), 0o644)
+	writeFile(t, filepath.Join(dir, ".git", "HEAD"), []byte("x\n"), 0o644)
+	writeFile(t, filepath.Join(dir, "sub", ".git"), []byte("gitdir: elsewhere\n"), 0o644)
+	writeFile(t, filepath.Join(dir, "sub", "b.txt"), []byte("b\n"), 0o644)
+	writeFile(t, filepath.Join(dir, "nested", ".Grove", "HEAD"), []byte("x\n"), 0o644)
+
+	treeID, err := worktree.WriteTree(r.WorkTree, r.Path("objects"), nil)
+	if err != nil {
+		t.Fatalf("WriteTree failed: %v", err)
+	}
+
+	root := readTreeMap(t, r.Path("objects"), treeID)
+	if len(root) != 2 {
+		t.Fatalf("root entries = %v, want only a.txt and sub", root)
+	}
+	if sub := readTreeMap(t, r.Path("objects"), root["sub"].ID); len(sub) != 1 {
+		t.Fatalf("sub entries = %v, want only b.txt", sub)
+	}
+}
