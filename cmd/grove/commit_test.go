@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -150,7 +153,7 @@ func TestLogPrintsChainNewestFirst(t *testing.T) {
 }
 
 func TestLogErrors(t *testing.T) {
-	t.Run("missing arg fails", func(t *testing.T) {
+	t.Run("outside a repository fails", func(t *testing.T) {
 		code, stdout, _ := runCLI(t, "log")
 		if code == 0 || stdout != "" {
 			t.Fatalf("expected failure with empty stdout, got code=%d stdout=%q", code, stdout)
@@ -167,4 +170,83 @@ func TestLogErrors(t *testing.T) {
 			t.Fatalf("expected not-a-commit error, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
 		}
 	})
+}
+
+func commitFile(env *testutil.Env, content, message string) string {
+	env.T.Helper()
+	env.WriteFile("file.txt", []byte(content))
+	return strings.TrimSpace(env.MustRunGrove("commit", "-m", message).Stdout)
+}
+
+func TestCommitMovesBranch(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+
+	res := env.RunGrove("log")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "no commits yet") {
+		t.Fatalf("log on empty repository: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	res = env.RunGrove("commit", "-m", "empty")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "nothing to commit") {
+		t.Fatalf("commit of empty project: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+
+	c1 := commitFile(env, "one\n", "first")
+	c2 := commitFile(env, "two\n", "second")
+	c3 := commitFile(env, "three\n", "third")
+
+	if got := string(env.ReadFile(".grove/refs/heads/main")); got != c3+"\n" {
+		t.Fatalf("main = %q, want %s", got, c3)
+	}
+	for child, parent := range map[string]string{c2: c1, c3: c2} {
+		body := env.MustRunGrove("cat-file", "-p", child).Stdout
+		if !strings.Contains(body, "\nparent "+parent+"\n") {
+			t.Fatalf("commit %s should have parent %s:\n%s", child, parent, body)
+		}
+	}
+	out := env.MustRunGrove("log").Stdout
+	i3, i2, i1 := strings.Index(out, "commit "+c3), strings.Index(out, "commit "+c2), strings.Index(out, "commit "+c1)
+	if i3 < 0 || i2 < i3 || i1 < i2 {
+		t.Fatalf("expected newest first:\n%s", out)
+	}
+
+	res = env.RunGrove("commit", "-m", "again")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "nothing to commit") {
+		t.Fatalf("unchanged commit: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	if got := string(env.ReadFile(".grove/refs/heads/main")); got != c3+"\n" {
+		t.Fatalf("refused commit moved main to %q", got)
+	}
+}
+
+func TestCommitAndTheLock(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	c1 := commitFile(env, "one\n", "first")
+	assertNoLock(t, env)
+
+	for _, args := range [][]string{{"commit"}, {"commit", "-m", "  "}, {"commit", "-x"}, {"commit", "-m", "unchanged"}} {
+		if res := env.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
+			t.Fatalf("grove %v: exit=%d stdout=%q", args, res.ExitCode, res.Stdout)
+		}
+		assertNoLock(t, env)
+	}
+
+	env.WriteFile(".grove/lock", nil)
+	env.WriteFile("file.txt", []byte("two\n"))
+	res := env.RunGrove("commit", "-m", "locked out")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "locked") {
+		t.Fatalf("expected a lock error, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	if got := string(env.ReadFile(".grove/refs/heads/main")); got != c1+"\n" {
+		t.Fatalf("locked commit moved main to %q", got)
+	}
+	env.ReadFile(".grove/lock") // someone else's lock is left in place
+}
+
+func assertNoLock(t *testing.T, env *testutil.Env) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(env.Dir, ".grove", "lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lock left behind: %v", err)
+	}
 }

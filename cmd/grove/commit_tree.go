@@ -56,11 +56,6 @@ func runCommitTree(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := r.Config()
-	if err != nil {
-		return err
-	}
-
 	objectsDir := r.Path("objects")
 
 	treeObj, err := object.Read(objectsDir, treeArg)
@@ -83,29 +78,37 @@ func runCommitTree(c *cli, args []string) error {
 		resolvedParents = append(resolvedParents, pObj.ID)
 	}
 
-	author, committer, err := buildSignatures(cfg)
-	if err != nil {
-		return err
-	}
-
-	raw, err := object.EncodeCommit(object.Commit{
-		Tree:      treeObj.ID,
-		Parents:   resolvedParents,
-		Author:    author,
-		Committer: committer,
-		Message:   message,
-	})
-	if err != nil {
-		return err
-	}
-
-	id, err := object.Write(objectsDir, object.TypeCommit, raw)
+	id, err := storeCommit(r, treeObj.ID, resolvedParents, message)
 	if err != nil {
 		return err
 	}
 
 	fmt.Fprintln(c.stdout, id)
 	return nil
+}
+
+// storeCommit saves a commit of tree, signed with the configured identity.
+func storeCommit(r *repo.Repo, tree string, parents []string, message string) (string, error) {
+	cfg, err := r.Config()
+	if err != nil {
+		return "", err
+	}
+	author, committer, err := buildSignatures(cfg)
+	if err != nil {
+		return "", err
+	}
+
+	raw, err := object.EncodeCommit(object.Commit{
+		Tree:      tree,
+		Parents:   parents,
+		Author:    author,
+		Committer: committer,
+		Message:   message,
+	})
+	if err != nil {
+		return "", err
+	}
+	return object.Write(r.Path("objects"), object.TypeCommit, raw)
 }
 
 func buildSignatures(cfg repo.Config) (object.Signature, object.Signature, error) {
