@@ -3,6 +3,9 @@ package refs_test
 import (
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -236,5 +239,47 @@ func TestBranchFolderClashReadsAsMissing(t *testing.T) {
 		if id, err := refs.ReadBranch(r, name); err != nil || id != "" {
 			t.Errorf("ReadBranch(%q) = %q, %v; want no branch", name, id, err)
 		}
+	}
+}
+
+// linkDir makes path lead to target: a junction on Windows, which needs no
+// special rights, and a symbolic link elsewhere.
+func linkDir(t *testing.T, target, path string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		must(t, os.Symlink(target, path))
+		return
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", path, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v: %s", err, out)
+	}
+}
+
+func TestLinkedRefFoldersAreNotFollowed(t *testing.T) {
+	r := newRepo(t)
+	outside := t.TempDir()
+	must(t, os.Mkdir(filepath.Join(outside, "empty"), 0o755))
+	must(t, os.WriteFile(filepath.Join(outside, "keep"), nil, 0o644))
+	linkDir(t, outside, r.Path("refs", "heads", "sub"))
+
+	for _, name := range []string{"sub", "sub/new", "sub/empty"} {
+		if err := refs.CreateBranch(r, name, idA); err == nil {
+			t.Errorf("CreateBranch(%q): expected an error", name)
+		}
+	}
+	// HEAD naming a branch behind the link must not write through it either.
+	must(t, os.WriteFile(r.Path("HEAD"), []byte("ref: refs/heads/sub/tip\n"), 0o644))
+	if err := refs.UpdateHead(r, readHead(t, r), idA); err == nil {
+		t.Error("UpdateHead: expected an error")
+	}
+
+	entries, err := os.ReadDir(outside)
+	must(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if want := []string{"empty", "keep"}; !slices.Equal(names, want) {
+		t.Fatalf("outside folder = %v, want %v", names, want)
 	}
 }

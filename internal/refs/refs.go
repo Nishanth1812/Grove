@@ -66,9 +66,9 @@ func ReadHead(r *repo.Repo) (Head, error) {
 // itself when detached. The caller holds the repository lock.
 func UpdateHead(r *repo.Repo, head Head, id string) error {
 	if head.Branch == "" {
-		return writeRef(r.Path("HEAD"), id)
+		return writeRef(r, r.Path("HEAD"), id)
 	}
-	return writeRef(branchPath(r, head.Branch), id)
+	return writeRef(r, branchPath(r, head.Branch), id)
 }
 
 // ReadBranch returns the commit ID of a branch, or "" if there is no such branch.
@@ -102,22 +102,47 @@ func CreateBranch(r *repo.Repo, name, id string) error {
 		return err
 	}
 	path := branchPath(r, name)
+	// Checked first: looking at path itself would pass through a linked parent.
+	if err := checkRefFolders(r, path); err != nil {
+		return err
+	}
 	// A folder with no files in it is left over from a failed write, not a branch.
-	if info, err := os.Stat(path); err == nil && (!info.IsDir() || removeEmptyDirs(path) != nil) {
+	if info, err := os.Lstat(path); err == nil && (!info.IsDir() || removeEmptyDirs(path) != nil) {
 		return fmt.Errorf("%w: %s (or branches under %s/)", ErrBranchExists, name, name)
 	}
-	parts := strings.Split(name, "/")
-	for i := 1; i < len(parts); i++ {
-		prefix := strings.Join(parts[:i], "/")
-		if info, err := os.Stat(branchPath(r, prefix)); err == nil && !info.IsDir() {
-			return fmt.Errorf("%w: %s, so %s cannot be created", ErrBranchExists, prefix, name)
-		}
-	}
-	return writeRef(path, id)
+	return writeRef(r, path, id)
 }
 
-// removeEmptyDirs removes dir and the folders under it. It fails, keeping
-// them, if any holds a file.
+// checkRefFolders requires every existing folder between .grove and path to be
+// a real one, so a link cannot lead a write or delete outside the repository.
+func checkRefFolders(r *repo.Repo, path string) error {
+	rel, err := filepath.Rel(r.GroveDir, filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if rel == "." {
+		return nil
+	}
+	dir := r.GroveDir
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil
+		case err != nil:
+			return fmt.Errorf("check %s: %w", dir, err)
+		case info.Mode().IsRegular():
+			return fmt.Errorf("%w: %s is a branch, so nothing can be created under it", ErrBranchExists, dir)
+		case !info.IsDir():
+			return fmt.Errorf("refusing to write through %s: it is a link, not a folder", dir)
+		}
+	}
+	return nil
+}
+
+// removeEmptyDirs removes dir and the empty folders under it, without
+// following links. It fails if a file or link remains.
 func removeEmptyDirs(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -214,9 +239,12 @@ func isID(s string) bool {
 
 // writeRef replaces a ref file through a temporary file and a rename, so a
 // crash leaves either the old ID or the new one.
-func writeRef(path, id string) error {
+func writeRef(r *repo.Repo, path, id string) error {
 	if !isID(id) {
 		return fmt.Errorf("write ref: %q is not a commit ID", id)
+	}
+	if err := checkRefFolders(r, path); err != nil {
+		return err
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
