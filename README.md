@@ -73,7 +73,7 @@ A `.groveignore` file in the project's top folder lists what Grove should not tr
 build/
 ```
 
-Each line matches a file or folder name anywhere in the project; a trailing slash means folders only. `*` and `?` work. Unlike Git, a line with a slash elsewhere (`/dist`, `docs/*.md`) or starting with `!` is not supported, and Grove warns that it ignores nothing. Ignoring only hides untracked files: a file that is already staged stays tracked. Save the file as UTF-8. Without one, `grove add .` stages everything, including `.env` files and secrets.
+Each line matches a file or folder name anywhere in the project; a trailing slash means folders only. `*`, `?` and sets like `[a-z]` work. Unlike Git, a line with a slash elsewhere (`/dist`, `docs/*.md`) or starting with `!` is not supported, and Grove warns that it ignores nothing. Ignoring only hides untracked files: a file that is already staged stays tracked. Save the file as UTF-8. Without one, `grove add .` stages everything, including `.env` files and secrets.
 
 `status` does not detect renames (a moved file shows as deleted and new), and shows paths from the top of the project.
 
