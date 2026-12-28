@@ -453,10 +453,49 @@ func TestAddAfterAFolderChangedLetterCase(t *testing.T) {
 		t.Fatalf("add dir/a.txt listed %q", got)
 	}
 
+	// As with Git, the deleted file stays listed until "add ." is run.
 	env = setup()
 	env.MustRunGrove("add", "Dir")
-	if got := staged(env); got != "Dir/b.txt" {
+	if got := staged(env); got != "Dir/b.txt dir/a.txt" {
 		t.Fatalf("add Dir listed %q", got)
+	}
+	env.MustRunGrove("add", ".")
+	if got := staged(env); got != "Dir/b.txt" {
+		t.Fatalf("add . listed %q", got)
+	}
+}
+
+// A commit made on Linux can hold two files that differ only in letter case.
+func TestAddKeepsOtherFilesThatDifferOnlyInCase(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("A.txt", []byte("v1\n"))
+	env.WriteFile("Dir/x.txt", []byte("x\n"))
+	env.MustRunGrove("add", ".")
+	file := filepath.Join(env.Dir, ".grove", index.FileName)
+	entries, err := index.Read(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		e.Path = strings.ToLower(e.Path)
+		entries = append(entries, e)
+	}
+	if err := index.Write(file, entries); err != nil {
+		t.Fatal(err)
+	}
+
+	env.WriteFile("A.txt", []byte("v2\n"))
+	env.MustRunGrove("add", "A.txt")
+	if got := staged(env); got != "A.txt Dir/x.txt a.txt dir/x.txt" {
+		t.Fatalf("add A.txt listed %q", got)
+	}
+	if err := os.Remove(filepath.Join(env.Dir, "Dir", "x.txt")); err != nil {
+		t.Fatal(err)
+	}
+	env.MustRunGrove("add", "Dir/x.txt")
+	if got := staged(env); got != "A.txt a.txt dir/x.txt" {
+		t.Fatalf("add Dir/x.txt listed %q", got)
 	}
 }
 

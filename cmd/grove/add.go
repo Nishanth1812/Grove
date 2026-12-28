@@ -97,7 +97,7 @@ func stage(r *repo.Repo, entries []index.Entry, rel string, files []string, onDi
 		}
 	}
 
-	added := make(map[string]bool, len(files))
+	added := make(map[string]string, len(files)) // lower-case path to path
 	for _, f := range files {
 		full := filepath.Join(r.WorkTree, filepath.FromSlash(f))
 		// Stat before reading, so a change made meanwhile shows up later.
@@ -125,18 +125,24 @@ func stage(r *repo.Repo, entries []index.Entry, rel string, files []string, onDi
 		if ok && runtime.GOOS == "windows" {
 			mode = prev.Mode
 		}
-		added[f] = true
+		added[strings.ToLower(f)] = f
 		kept = append(kept, index.Entry{Mode: mode, ID: id, Size: int64(len(data)), MTime: info.ModTime().UnixNano(), Path: f})
 	}
 
-	// A change of letter case alone leaves lines under the old spelling: drop
-	// those whose file was just added under the new one, or is gone.
+	// Drop the old spelling of a file whose name only changed letter case. If
+	// both spellings were already listed, they are two files and both stay.
+	// shortcut: lists a folder once per renamed file, so it is slow right after
+	// a large folder changes letter case; cache the listings if that matters.
 	return slices.DeleteFunc(kept, func(e index.Entry) bool {
-		if added[e.Path] || !under(strings.ToLower(e.Path), strings.ToLower(rel)) {
+		f, ok := added[strings.ToLower(e.Path)]
+		if !ok || f == e.Path {
+			return false
+		}
+		if _, listed := old[f]; listed {
 			return false
 		}
 		spelled, info, err := worktree.Locate(r.WorkTree, filepath.Join(r.WorkTree, filepath.FromSlash(e.Path)))
-		return err == nil && spelled != e.Path && under(spelled, rel) && (info == nil || added[spelled])
+		return err == nil && info != nil && spelled == f
 	}), nil
 }
 
