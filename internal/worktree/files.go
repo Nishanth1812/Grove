@@ -123,16 +123,83 @@ func nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
 	return found, nil
 }
 
-// Files lists the regular files under dir, a folder of the project at top given
-// as a slash path ("" for top itself). It skips .grove and .git, and skips
-// links and special files with a warning.
-func Files(top, dir string, warn io.Writer) ([]string, error) {
+// File is one regular file found in the project.
+type File struct {
+	Path   string // as on disk, relative to the top, with forward slashes
+	Listed string // how the staging list spells it; "" if it is not listed
+	Info   os.FileInfo
+}
+
+// Listed looks up the files of a staging list, and the folders that hold them.
+// The zero value lists nothing.
+type Listed struct {
+	files, dirs pathSet
+}
+
+// NewListed indexes the paths of a staging list.
+func NewListed(paths []string) Listed {
+	l := Listed{newPathSet(), newPathSet()}
+	for _, p := range paths {
+		l.files.add(p)
+		for i := range len(p) {
+			if p[i] == '/' {
+				l.dirs.add(p[:i])
+			}
+		}
+	}
+	return l
+}
+
+type pathSet struct {
+	exact  map[string]bool
+	folded map[string]string // lower-case path to path
+}
+
+func newPathSet() pathSet {
+	return pathSet{map[string]bool{}, map[string]string{}}
+}
+
+func (s pathSet) add(p string) {
+	s.exact[p] = true
+	s.folded[strings.ToLower(p)] = p
+}
+
+// find returns how the set spells the file or folder that is on disk at rel, or
+// "". On Windows and macOS the spellings can differ in letter case.
+func (s pathSet) find(top, rel string, info func() (os.FileInfo, error)) string {
+	if s.exact[rel] {
+		return rel
+	}
+	other, ok := s.folded[strings.ToLower(rel)]
+	if !ok {
+		return ""
+	}
+	here, err := info()
+	if err != nil {
+		return ""
+	}
+	there, err := os.Lstat(filepath.Join(top, filepath.FromSlash(other)))
+	if err != nil || !os.SameFile(here, there) {
+		return ""
+	}
+	return other
+}
+
+// Files finds the regular files under dir, a folder of the project at top given
+// as a slash path ("" for top itself): every listed one, and the others that ig
+// does not ignore. It skips .grove and .git, and skips links and special files
+// with a warning.
+func Files(top, dir string, ig Ignore, listed Listed, warn io.Writer) ([]File, error) {
+	return walk(top, dir, ig, listed, warn, ig.Ignored(dir, true))
+}
+
+func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored bool) ([]File, error) {
 	entries, err := os.ReadDir(filepath.Join(top, filepath.FromSlash(dir)))
 	if err != nil {
 		return nil, err
 	}
 
-	var files []string
+	var files []File
 	for _, de := range entries {
 		name := de.Name()
 		// Repository metadata is never tracked, whatever its letter case.
@@ -143,25 +210,36 @@ func Files(top, dir string, warn io.Writer) ([]string, error) {
 		if dir != "" {
 			rel = dir + "/" + name
 		}
+		ignored := inIgnored || ig.match(name, de.IsDir())
 
-		switch {
-		case de.Type()&os.ModeSymlink != 0:
-			fmt.Fprintf(warn, "warning: skipping unsupported symbolic link %s\n", rel)
-		case !de.IsDir() && !de.Type().IsRegular():
-			fmt.Fprintf(warn, "warning: skipping unsupported file %s\n", rel)
-		default:
-			if err := object.ValidateEntryName(name); err != nil {
-				return nil, fmt.Errorf("%s: %w", rel, err)
-			}
-			if !de.IsDir() {
-				files = append(files, rel)
+		if de.IsDir() {
+			// An ignored folder is only worth reading for the listed files in it.
+			if ignored && listed.dirs.find(top, rel, de.Info) == "" {
 				continue
 			}
-			inside, err := Files(top, rel, warn)
+			inside, err := walk(top, rel, ig, listed, warn, ignored)
 			if err != nil {
 				return nil, err
 			}
 			files = append(files, inside...)
+			continue
+		}
+
+		as := listed.files.find(top, rel, de.Info)
+		if ignored && as == "" {
+			continue
+		}
+		switch {
+		case de.Type()&os.ModeSymlink != 0:
+			fmt.Fprintf(warn, "warning: skipping unsupported symbolic link %s\n", rel)
+		case !de.Type().IsRegular():
+			fmt.Fprintf(warn, "warning: skipping unsupported file %s\n", rel)
+		default:
+			info, err := de.Info()
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, File{Path: rel, Listed: as, Info: info})
 		}
 	}
 	return files, nil

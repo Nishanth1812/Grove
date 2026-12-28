@@ -42,6 +42,10 @@ func runAdd(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
+	ignore, err := worktree.ReadIgnore(r.WorkTree, c.stderr)
+	if err != nil {
+		return err
+	}
 	// Arguments may repeat or overlap, so deleted paths are looked up in the
 	// list as it was before any of them.
 	before := entries
@@ -52,6 +56,9 @@ func runAdd(c *cli, args []string) error {
 		rel, info, err := worktree.Locate(r.WorkTree, c.resolvePath(arg))
 		if err != nil {
 			return err
+		}
+		if info != nil && !listed(rel) && ignore.Ignored(rel, info.IsDir()) {
+			return fmt.Errorf("%s is ignored by %s; remove or change that line to add it", arg, worktree.IgnoreFile)
 		}
 		var files []string
 		switch {
@@ -67,8 +74,16 @@ func runAdd(c *cli, args []string) error {
 				}
 			}
 		case info.IsDir():
-			if files, err = worktree.Files(r.WorkTree, rel, c.stderr); err != nil {
+			var paths []string
+			for _, e := range entries {
+				paths = append(paths, e.Path)
+			}
+			found, err := worktree.Files(r.WorkTree, rel, ignore, worktree.NewListed(paths), c.stderr)
+			if err != nil {
 				return err
+			}
+			for _, f := range found {
+				files = append(files, f.Path)
 			}
 		case info.Mode().IsRegular():
 			files = []string{rel}

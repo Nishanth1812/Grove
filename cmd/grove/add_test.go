@@ -531,3 +531,57 @@ func TestAddRefusesALinkedFile(t *testing.T) {
 		t.Fatalf("listed %q", got)
 	}
 }
+
+func TestAddLeavesOutIgnoredFiles(t *testing.T) {
+	p := newPair(t)
+	p.write("tracked.log", "v1\n")
+	p.write("out/tracked.txt", "v1\n")
+	p.add(".")
+
+	p.grove.WriteFile(".groveignore", []byte("*.log\nout/\n.env\n"))
+	p.git.WriteFile(".groveignore", []byte("*.log\nout/\n.env\n"))
+	p.git.WriteFile(".git/info/exclude", []byte("*.log\nout/\n.env\n"))
+	p.write(".env", "secret\n")
+	p.write("new.log", "x\n")
+	p.write("out/new.txt", "x\n")
+	p.write("sub/.env", "secret\n")
+	p.write("sub/ok.txt", "x\n")
+	// Ignoring only hides untracked files.
+	p.write("tracked.log", "v2\n")
+	p.write("out/tracked.txt", "v2\n")
+
+	p.add(".")
+	want := ".groveignore out/tracked.txt sub/ok.txt tracked.log"
+	if got := strings.Join(p.sameList(), " "); got != want {
+		t.Fatalf("listed %q", got)
+	}
+	p.grove.MustRunGrove("add", "out", "tracked.log", "sub")
+	if got := staged(p.grove); got != want {
+		t.Fatalf("listed %q", got)
+	}
+}
+
+func TestAddRefusesAnIgnoredPathByName(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile(".groveignore", []byte(".env\nout/\n"))
+	env.WriteFile(".env", []byte("secret\n"))
+	env.WriteFile("out/a.txt", []byte("a\n"))
+	env.WriteFile("ok.txt", []byte("ok\n"))
+
+	for _, path := range []string{".env", "out", "out/a.txt"} {
+		res := env.RunGrove("add", "ok.txt", path)
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "ignored") {
+			t.Errorf("add %q: exit=%d stderr=%q", path, res.ExitCode, res.Stderr)
+		}
+	}
+	if got := staged(env); got != "" {
+		t.Fatalf("listed %q", got)
+	}
+
+	env.WriteFile(".groveignore", []byte("!nothing\n"))
+	res := env.MustRunGrove("add", ".env")
+	if !strings.Contains(res.Stderr, "!nothing") {
+		t.Fatalf("no warning: %q", res.Stderr)
+	}
+}
