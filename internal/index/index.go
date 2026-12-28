@@ -41,6 +41,14 @@ type Entry struct {
 // Read loads the staging list. A missing file gives an os.ErrNotExist error.
 // The list is untrusted, so every line and path is validated.
 func Read(file string) ([]Entry, error) {
+	info, err := os.Lstat(file)
+	if err != nil {
+		return nil, fmt.Errorf("read staging list: %w", err)
+	}
+	// A linked list could show another file's contents in the errors below.
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("staging list %s is not a regular file", file)
+	}
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, fmt.Errorf("read staging list: %w", err)

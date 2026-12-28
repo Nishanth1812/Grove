@@ -160,3 +160,18 @@ func TestWriteTreeRefusesAMissingBlob(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestReadRefusesALinkedList(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("hunter2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "grove-index")
+	if err := os.Symlink(secret, file); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	_, err := index.Read(file)
+	if err == nil || errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("err = %v", err)
+	}
+}
