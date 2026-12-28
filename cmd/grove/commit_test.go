@@ -334,3 +334,25 @@ func TestCommitRefusesAListedBlobThatIsMissing(t *testing.T) {
 		assertNoLock(t, env)
 	}
 }
+
+func TestCommitRefusesListedObjectsThatAreNotIntactBlobs(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	first := commitFile(env, "one\n", "first")
+	tree := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
+	corrupt := strings.Repeat("a", 40)
+	env.WriteFile(".grove/objects/aa/"+corrupt[2:], []byte("not zlib"))
+
+	for name, id := range map[string]string{"commit": first, "tree": tree, "corrupt": corrupt} {
+		env.WriteFile(".grove/grove-index", []byte("grove-index 1\n100644 "+id+" 0 0 \"bad.txt\"\n"))
+		for _, args := range [][]string{{"write-tree"}, {"commit", "-m", "broken"}} {
+			res := env.RunGrove(args...)
+			if res.ExitCode == 0 || res.Stdout != "" || !strings.Contains(res.Stderr, "bad.txt") {
+				t.Errorf("%s as a file, grove %v: exit=%d stderr=%q", name, args, res.ExitCode, res.Stderr)
+			}
+		}
+	}
+	if got := string(env.ReadFile(".grove/refs/heads/main")); got != first+"\n" {
+		t.Fatalf("main moved to %q", got)
+	}
+}

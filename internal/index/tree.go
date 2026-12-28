@@ -47,7 +47,7 @@ func readTree(objectsDir, treeID, prefix string) ([]Entry, error) {
 }
 
 // WriteTree stores the trees for a staging list, which must be in path order,
-// and returns the root tree ID. Every listed blob has to be in objectsDir.
+// and returns the root tree ID. Every listed blob has to be in objectsDir and intact.
 func WriteTree(objectsDir string, entries []Entry) (string, error) {
 	return writeTree(objectsDir, entries, "")
 }
@@ -58,8 +58,15 @@ func writeTree(objectsDir string, entries []Entry, prefix string) (string, error
 		e := entries[i]
 		name, _, isDir := strings.Cut(e.Path[len(prefix):], "/")
 		if !isDir {
-			if _, err := object.Resolve(objectsDir, e.ID); err != nil {
+			// The list is untrusted: the blob must be there, intact and a blob.
+			// shortcut: reads every staged blob on each commit; if that gets slow,
+			// check only the blobs that HEAD does not already hold.
+			obj, err := object.Read(objectsDir, e.ID)
+			if err != nil {
 				return "", fmt.Errorf("staged file %s: %w", e.Path, err)
+			}
+			if obj.Type != object.TypeBlob {
+				return "", fmt.Errorf("staged file %s: object %s is a %s, not a blob", e.Path, e.ID, obj.Type)
 			}
 			children = append(children, object.TreeEntry{Mode: e.Mode, Name: name, ID: e.ID})
 			i++
