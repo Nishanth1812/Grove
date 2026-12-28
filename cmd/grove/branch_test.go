@@ -62,6 +62,7 @@ func TestRealGitReadsGroveHistory(t *testing.T) {
 	commitFile(env, "one\n", "first")
 	env.MustRunGrove("branch", "feature/login")
 	env.WriteFile("dir/nested.txt", []byte("n\n"))
+	env.MustRunGrove("add", "dir")
 	last := commitFile(env, "two\n", "second")
 
 	revs := []string{"HEAD", "main", "feature/login", last[:7]}

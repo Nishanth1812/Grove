@@ -122,3 +122,41 @@ func TestFailedWriteKeepsTheOldList(t *testing.T) {
 		t.Fatalf("temporary files left behind: %v", left)
 	}
 }
+
+func TestWriteTreeAndReadTreeRoundTrip(t *testing.T) {
+	objects := t.TempDir()
+	blob, err := object.Write(objects, object.TypeBlob, []byte("hello\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "a.b" sorts between "a" the folder's name and "a/" its contents.
+	entries := []index.Entry{
+		{Mode: object.ModeFile, ID: blob, Path: "a.b"},
+		{Mode: object.ModeExec, ID: blob, Path: "a/b/c"},
+		{Mode: object.ModeFile, ID: blob, Path: "a/d"},
+		{Mode: object.ModeFile, ID: blob, Path: "a0"},
+	}
+	tree, err := index.WriteTree(objects, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := index.ReadTree(objects, tree)
+	if err != nil || !slices.Equal(got, entries) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+
+	empty, err := index.WriteTree(objects, nil)
+	if err != nil || empty != "4b825dc642cb6eb9a060e54bf8d69288fbee4904" {
+		t.Fatalf("empty list gave %q, %v", empty, err)
+	}
+	if _, err := index.ReadTree(objects, blob); err == nil {
+		t.Fatal("read a blob as a tree")
+	}
+}
+
+func TestWriteTreeRefusesAMissingBlob(t *testing.T) {
+	_, err := index.WriteTree(t.TempDir(), []index.Entry{{Mode: object.ModeFile, ID: id, Path: "a/b"}})
+	if err == nil || !strings.Contains(err.Error(), "a/b") {
+		t.Fatalf("err = %v", err)
+	}
+}

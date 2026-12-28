@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/object"
 	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
-	"github.com/Nishanth1812/grove/internal/worktree"
 )
 
-var errNothingToCommit = errors.New("nothing to commit")
+var errNothingToCommit = errors.New("nothing to commit (stage changes with 'grove add')")
 
 func runCommit(c *cli, args []string) error {
 	const usage = "usage: grove commit -m <message>"
@@ -41,7 +41,11 @@ func runCommit(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
-	tree, err := worktree.WriteTree(r.WorkTree, r.Path("objects"), c.stderr)
+	entries, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	tree, err := index.WriteTree(r.Path("objects"), entries)
 	if err != nil {
 		return err
 	}

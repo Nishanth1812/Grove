@@ -33,6 +33,7 @@ func TestCommitTreeMatchesRealGit(t *testing.T) {
 	groveEnv.WriteFile("hello.txt", []byte("v1\n"))
 	gitEnv.WriteFile("hello.txt", []byte("v1\n"))
 
+	groveEnv.MustRunGrove("add", ".")
 	groveTree1 := strings.TrimSpace(groveEnv.MustRunGrove("write-tree").Stdout)
 	gitEnv.MustRunGit("add", "-A")
 	gitTree1 := strings.TrimSpace(gitEnv.MustRunGit("write-tree").Stdout)
@@ -53,6 +54,7 @@ func TestCommitTreeMatchesRealGit(t *testing.T) {
 	groveEnv.WriteFile("hello.txt", []byte("v2\n"))
 	gitEnv.WriteFile("hello.txt", []byte("v2\n"))
 
+	groveEnv.MustRunGrove("add", ".")
 	groveTree2 := strings.TrimSpace(groveEnv.MustRunGrove("write-tree").Stdout)
 	gitEnv.MustRunGit("add", "-A")
 	gitTree2 := strings.TrimSpace(gitEnv.MustRunGit("write-tree").Stdout)
@@ -81,6 +83,7 @@ func TestCommitTreeErrors(t *testing.T) {
 	env := testutil.New(t)
 	env.MustRunGrove("init")
 	env.WriteFile("a.txt", []byte("hi\n"))
+	env.MustRunGrove("add", "a.txt")
 	blobID := strings.TrimSpace(env.MustRunGrove("hash-object", "-w", "a.txt").Stdout)
 	treeID := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
 
@@ -118,16 +121,19 @@ func TestLogPrintsChainNewestFirst(t *testing.T) {
 	env.MustRunGrove("init")
 
 	env.WriteFile("file.txt", []byte("one\n"))
+	env.MustRunGrove("add", ".")
 	t1 := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
 	setCommitIdentity(env, "1700000000 +0530")
 	c1 := strings.TrimSpace(env.MustRunGrove("commit-tree", t1, "-m", "First commit").Stdout)
 
 	env.WriteFile("file.txt", []byte("two\n"))
+	env.MustRunGrove("add", ".")
 	t2 := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
 	setCommitIdentity(env, "1700003600 +0530")
 	c2 := strings.TrimSpace(env.MustRunGrove("commit-tree", t2, "-p", c1, "-m", "Second commit\n\nMore details").Stdout)
 
 	env.WriteFile("file.txt", []byte("three\n"))
+	env.MustRunGrove("add", ".")
 	t3 := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
 	setCommitIdentity(env, "1700007200 +0530")
 	c3 := strings.TrimSpace(env.MustRunGrove("commit-tree", t3, "-p", c2, "-m", "Third commit").Stdout)
@@ -175,6 +181,7 @@ func TestLogErrors(t *testing.T) {
 func commitFile(env *testutil.Env, content, message string) string {
 	env.T.Helper()
 	env.WriteFile("file.txt", []byte(content))
+	env.MustRunGrove("add", "file.txt")
 	return strings.TrimSpace(env.MustRunGrove("commit", "-m", message).Stdout)
 }
 
@@ -248,5 +255,82 @@ func assertNoLock(t *testing.T, env *testutil.Env) {
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(env.Dir, ".grove", "lock")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("lock left behind: %v", err)
+	}
+}
+
+func TestCommitTakesOnlyWhatWasAdded(t *testing.T) {
+	p := newPair(t)
+	setCommitIdentity(p.grove, "1700000000 +0530")
+	setCommitIdentity(p.git, "1700000000 +0530")
+	p.write("added.txt", "v1\n")
+	p.write("dir/other.txt", "v1\n")
+	p.add(".")
+	p.grove.MustRunGrove("commit", "-m", "first")
+	p.git.MustRunGit("commit", "-q", "-m", "first")
+
+	p.write("added.txt", "v2\n")
+	p.write("dir/other.txt", "v2\n")
+	p.write("new.txt", "never added\n")
+	p.add("added.txt")
+	p.write("added.txt", "v3, edited after add\n")
+
+	gitTree := p.git.MustRunGit("write-tree").Stdout
+	if got := p.grove.MustRunGrove("write-tree").Stdout; got != gitTree {
+		t.Fatalf("write-tree: grove=%s git=%s", got, gitTree)
+	}
+	second := strings.TrimSpace(p.grove.MustRunGrove("commit", "-m", "second").Stdout)
+	p.git.MustRunGit("commit", "-q", "-m", "second")
+	if want := p.git.MustRunGit("rev-parse", "HEAD").Stdout; second+"\n" != want {
+		t.Fatalf("commit: grove=%s git=%s", second, want)
+	}
+
+	body := p.grove.MustRunGrove("cat-file", "-p", second).Stdout
+	tree := strings.Fields(body)[1]
+	blobs := p.grove.MustRunGrove("ls-tree", "-r", tree).Stdout
+	if got := strings.Join(stagedPaths(blobs), " "); got != "added.txt dir/other.txt" {
+		t.Fatalf("committed %q", got)
+	}
+	want := map[string]string{"added.txt": "v2\n", "dir/other.txt": "v1\n"}
+	for _, line := range strings.Split(strings.TrimSpace(blobs), "\n") {
+		info, path, _ := strings.Cut(line, "\t")
+		if got := p.grove.MustRunGrove("cat-file", "-p", strings.Fields(info)[2]).Stdout; got != want[path] {
+			t.Errorf("%s committed as %q, want %q", path, got, want[path])
+		}
+	}
+	if got := string(p.grove.ReadFile("dir/other.txt")); got != "v2\n" {
+		t.Fatalf("working file changed to %q", got)
+	}
+}
+
+func TestCommitWithoutAListDropsNothing(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	first := commitFile(env, "one\n", "first")
+	if err := os.Remove(filepath.Join(env.Dir, ".grove", "grove-index")); err != nil {
+		t.Fatal(err)
+	}
+
+	res := env.RunGrove("commit", "-m", "nothing added")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "nothing to commit") {
+		t.Fatalf("exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	if got := string(env.ReadFile(".grove/refs/heads/main")); got != first+"\n" {
+		t.Fatalf("main moved to %q", got)
+	}
+}
+
+func TestCommitRefusesAListedBlobThatIsMissing(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("a.txt", []byte("a\n"))
+	env.MustRunGrove("add", "a.txt")
+	env.WriteFile(".grove/grove-index", []byte("grove-index 1\n100644 1234567890123456789012345678901234567890 2 0 \"a.txt\"\n"))
+
+	for _, args := range [][]string{{"write-tree"}, {"commit", "-m", "broken"}} {
+		res := env.RunGrove(args...)
+		if res.ExitCode == 0 || res.Stdout != "" || !strings.Contains(res.Stderr, "a.txt") {
+			t.Errorf("grove %v: exit=%d stderr=%q", args, res.ExitCode, res.Stderr)
+		}
+		assertNoLock(t, env)
 	}
 }

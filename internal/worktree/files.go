@@ -6,10 +6,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/object"
 )
+
+// FileMode returns the tree mode for a regular file with these permissions.
+func FileMode(mode os.FileMode) string {
+	if runtime.GOOS != "windows" && mode&0o111 != 0 {
+		return object.ModeExec
+	}
+	return object.ModeFile
+}
 
 // Locate finds target, an absolute path, in the project at top. It returns the
 // path relative to top with forward slashes ("" for top itself), spelled as it

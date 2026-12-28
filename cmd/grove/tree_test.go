@@ -84,6 +84,7 @@ func TestWriteTreeMatchesRealGit(t *testing.T) {
 			}
 
 			gitEnv.MustRunGit("add", "-A")
+			groveEnv.MustRunGrove("add", ".")
 			gitTree := strings.TrimSpace(gitEnv.MustRunGit("write-tree").Stdout)
 			groveTree := strings.TrimSpace(groveEnv.MustRunGrove("write-tree").Stdout)
 
@@ -100,6 +101,7 @@ func TestWriteTreeFromSubfolderAndErrors(t *testing.T) {
 		env.MustRunGrove("init")
 		env.WriteFile("top.txt", []byte("top\n"))
 		env.WriteFile("a/b/nested.txt", []byte("nested\n"))
+		env.MustRunGrove("add", ".")
 
 		rootTree := strings.TrimSpace(env.MustRunGrove("write-tree").Stdout)
 		subTree := strings.TrimSpace(env.RunGroveIn(filepath.Join(env.Dir, "a", "b"), "write-tree").Stdout)
@@ -143,6 +145,7 @@ func TestLsTreeMatchesRealGit(t *testing.T) {
 	writeTestFiles(t, gitEnv, files)
 
 	gitEnv.MustRunGit("add", "-A")
+	groveEnv.MustRunGrove("add", ".")
 	gitTree := strings.TrimSpace(gitEnv.MustRunGit("write-tree").Stdout)
 	groveTree := strings.TrimSpace(groveEnv.MustRunGrove("write-tree").Stdout)
 	if groveTree != gitTree {
@@ -170,6 +173,7 @@ func TestLsTreeMatchesRealGit(t *testing.T) {
 
 	// Edit one deeply nested file: only the "foo" subtree line changes, "keep" stays identical.
 	groveEnv.WriteFile("foo/sub/deep.txt", []byte("deep v2\n"))
+	groveEnv.MustRunGrove("add", ".")
 	groveTree2 := strings.TrimSpace(groveEnv.MustRunGrove("write-tree").Stdout)
 	groveOut2 := groveEnv.MustRunGrove("ls-tree", groveTree2).Stdout
 

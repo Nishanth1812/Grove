@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 
+	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/repo"
-	"github.com/Nishanth1812/grove/internal/worktree"
 )
 
 func runWriteTree(c *cli, args []string) error {
@@ -17,7 +17,11 @@ func runWriteTree(c *cli, args []string) error {
 		return err
 	}
 
-	id, err := worktree.WriteTree(r.WorkTree, r.Path("objects"), c.stderr)
+	entries, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	id, err := index.WriteTree(r.Path("objects"), entries)
 	if err != nil {
 		return err
 	}
