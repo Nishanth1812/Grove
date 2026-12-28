@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/repo"
 	"github.com/Nishanth1812/grove/internal/testutil"
 )
 
@@ -109,7 +110,13 @@ func TestAddExecutableFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p.add("run.sh")
+	p.write("others.sh", "#!/bin/sh\n")
+	for _, env := range []*testutil.Env{p.grove, p.git} {
+		if err := os.Chmod(filepath.Join(env.Dir, "others.sh"), 0o654); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.add("run.sh", "others.sh")
 	p.sameList()
 }
 
@@ -136,6 +143,15 @@ func TestAddKeepsTheListedModeOnWindows(t *testing.T) {
 	env.MustRunGrove("add", "run.sh")
 	if out := env.MustRunGrove("ls-files", "--stage").Stdout; !strings.HasPrefix(out, "100755 ") {
 		t.Fatalf("mode lost: %s", out)
+	}
+
+	// A new letter case is still the same file.
+	if err := os.Rename(filepath.Join(env.Dir, "run.sh"), filepath.Join(env.Dir, "Run.sh")); err != nil {
+		t.Fatal(err)
+	}
+	env.MustRunGrove("add", "Run.sh")
+	if out := env.MustRunGrove("ls-files", "--stage").Stdout; !strings.HasPrefix(out, "100755 ") || !strings.HasSuffix(out, "\tRun.sh\n") {
+		t.Fatalf("mode lost on rename: %s", out)
 	}
 }
 
@@ -231,6 +247,8 @@ func TestAddRefusesAndStagesNothing(t *testing.T) {
 	for _, bad := range []string{
 		"missing.txt", "missing/deeper.txt", "plain/child", "", "-A",
 		outside, "..", ".grove", ".grove/HEAD", ".GROVE/config",
+		// Other spellings Windows accepts for the same folders.
+		"GROVE~1/HEAD", "sub/GIT~1/config", ".grove./HEAD", ".grove /HEAD",
 	} {
 		res := env.RunGrove("add", "new.txt", bad)
 		if res.ExitCode == 0 || res.Stdout != "" || res.Stderr == "" {
@@ -371,6 +389,106 @@ func TestPathsThatReachTheProjectThroughALink(t *testing.T) {
 	env.MustRunGrove("rm", "--cached", filepath.Join(alias, "dir", "a.txt"))
 	env.MustRunGrove("add", alias)
 	if got := staged(env); got != "b.txt dir/a.txt" {
+		t.Fatalf("listed %q", got)
+	}
+}
+
+func TestAddFromInsideALinkToTheProject(t *testing.T) {
+	for _, from := range [][]string{{".", "."}, {"dir", ".."}} {
+		env := testutil.New(t)
+		env.MustRunGrove("init")
+		env.WriteFile("dir/a.txt", []byte("a\n"))
+		env.WriteFile("b.txt", []byte("b\n"))
+		alias := filepath.Join(t.TempDir(), "alias")
+		linkFolder(t, env.Dir, alias)
+		// A shell sets PWD to the path it came by.
+		cwd := filepath.Join(alias, from[0])
+		env.SetEnv("PWD", cwd)
+
+		if res := env.RunGroveIn(cwd, "add", from[1]); res.ExitCode != 0 {
+			t.Fatalf("add %s in %s: %s", from[1], from[0], res.Stderr)
+		}
+		if got := staged(env); got != "b.txt dir/a.txt" {
+			t.Fatalf("listed %q", got)
+		}
+	}
+}
+
+func TestAddAcceptsRepeatedDeletedPaths(t *testing.T) {
+	for _, args := range [][]string{{"a.txt", "a.txt"}, {"dir", "dir/b.txt"}, {".", "a.txt"}} {
+		p := newPair(t)
+		p.write("a.txt", "a\n")
+		p.write("dir/b.txt", "b\n")
+		p.write("c.txt", "c\n")
+		p.add(".")
+		p.remove("a.txt")
+		p.remove("dir")
+		p.add(args...)
+		p.sameList()
+	}
+}
+
+func TestAddAfterAFolderChangedLetterCase(t *testing.T) {
+	setup := func() *testutil.Env {
+		env := testutil.New(t)
+		env.MustRunGrove("init")
+		env.WriteFile("dir/a.txt", []byte("a\n"))
+		env.WriteFile("dir/b.txt", []byte("b\n"))
+		env.MustRunGrove("add", ".")
+		if _, err := os.Stat(filepath.Join(env.Dir, "DIR")); err != nil {
+			t.Skip("this file system tells letter cases apart")
+		}
+		if err := os.Rename(filepath.Join(env.Dir, "dir"), filepath.Join(env.Dir, "Dir")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(env.Dir, "Dir", "a.txt")); err != nil {
+			t.Fatal(err)
+		}
+		return env
+	}
+
+	env := setup()
+	env.MustRunGrove("add", "dir/a.txt")
+	if got := staged(env); got != "dir/b.txt" {
+		t.Fatalf("add dir/a.txt listed %q", got)
+	}
+
+	env = setup()
+	env.MustRunGrove("add", "Dir")
+	if got := staged(env); got != "Dir/b.txt" {
+		t.Fatalf("add Dir listed %q", got)
+	}
+}
+
+func TestStageRefusesALink(t *testing.T) {
+	r, err := repo.Init(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("s\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(r.WorkTree, "swapped")); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	// As if the file turned into a link after the folder was listed.
+	if got, err := stage(r, nil, "swapped", []string{"swapped"}, true); err == nil {
+		t.Fatalf("staged %+v", got)
+	}
+}
+
+func TestAddRefusesALinkedFile(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("real.txt", []byte("r\n"))
+	if err := os.Symlink(filepath.Join(env.Dir, "real.txt"), filepath.Join(env.Dir, "link.txt")); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	if res := env.RunGrove("add", "link.txt"); res.ExitCode == 0 {
+		t.Fatal("added a symbolic link")
+	}
+	if got := staged(env); got != "" {
 		t.Fatalf("listed %q", got)
 	}
 }

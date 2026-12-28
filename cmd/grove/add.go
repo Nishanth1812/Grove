@@ -42,6 +42,12 @@ func runAdd(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
+	// Arguments may repeat or overlap, so deleted paths are looked up in the
+	// list as it was before any of them.
+	before := entries
+	listed := func(rel string) bool {
+		return slices.ContainsFunc(before, func(e index.Entry) bool { return under(e.Path, rel) })
+	}
 	for _, arg := range args {
 		rel, info, err := worktree.Locate(r.WorkTree, c.resolvePath(arg))
 		if err != nil {
@@ -50,8 +56,15 @@ func runAdd(c *cli, args []string) error {
 		var files []string
 		switch {
 		case info == nil:
-			if !slices.ContainsFunc(entries, func(e index.Entry) bool { return under(e.Path, rel) }) {
-				return fmt.Errorf("%s did not match any files", arg)
+			if !listed(rel) {
+				// The list may spell a folder as it was before a change of letter case.
+				typed, err := worktree.Rel(r.WorkTree, c.resolvePath(arg))
+				if err != nil {
+					return err
+				}
+				if rel = filepath.ToSlash(typed); !listed(rel) {
+					return fmt.Errorf("%s did not match any files", arg)
+				}
 			}
 		case info.IsDir():
 			if files, err = worktree.Files(r.WorkTree, rel, c.stderr); err != nil {
@@ -74,21 +87,26 @@ func runAdd(c *cli, args []string) error {
 // folders go too.
 func stage(r *repo.Repo, entries []index.Entry, rel string, files []string, onDisk bool) ([]index.Entry, error) {
 	old := make(map[string]index.Entry, len(entries))
+	folded := make(map[string]index.Entry, len(entries)) // by lower-case path
 	var kept []index.Entry
 	for _, e := range entries {
 		old[e.Path] = e
+		folded[strings.ToLower(e.Path)] = e
 		if !under(e.Path, rel) && !(onDisk && strings.HasPrefix(rel, e.Path+"/")) {
 			kept = append(kept, e)
 		}
 	}
 
-	added := make(map[string]string, len(files)) // lower-case path to path
+	added := make(map[string]bool, len(files))
 	for _, f := range files {
 		full := filepath.Join(r.WorkTree, filepath.FromSlash(f))
 		// Stat before reading, so a change made meanwhile shows up later.
 		info, err := os.Lstat(full)
 		if err != nil {
 			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is no longer a regular file", f)
 		}
 		data, err := os.ReadFile(full)
 		if err != nil {
@@ -100,21 +118,25 @@ func stage(r *repo.Repo, entries []index.Entry, rel string, files []string, onDi
 		}
 		mode := worktree.FileMode(info.Mode())
 		// Windows cannot tell whether a file is executable.
-		if prev, ok := old[f]; ok && runtime.GOOS == "windows" {
+		prev, ok := old[f]
+		if !ok {
+			prev, ok = folded[strings.ToLower(f)]
+		}
+		if ok && runtime.GOOS == "windows" {
 			mode = prev.Mode
 		}
-		added[strings.ToLower(f)] = f
+		added[f] = true
 		kept = append(kept, index.Entry{Mode: mode, ID: id, Size: int64(len(data)), MTime: info.ModTime().UnixNano(), Path: f})
 	}
 
-	// Drop the old spelling of a file whose name only changed letter case.
+	// A change of letter case alone leaves lines under the old spelling: drop
+	// those whose file was just added under the new one, or is gone.
 	return slices.DeleteFunc(kept, func(e index.Entry) bool {
-		f, ok := added[strings.ToLower(e.Path)]
-		if !ok || f == e.Path {
+		if added[e.Path] || !under(strings.ToLower(e.Path), strings.ToLower(rel)) {
 			return false
 		}
 		spelled, info, err := worktree.Locate(r.WorkTree, filepath.Join(r.WorkTree, filepath.FromSlash(e.Path)))
-		return err == nil && info != nil && spelled == f
+		return err == nil && spelled != e.Path && under(spelled, rel) && (info == nil || added[spelled])
 	}), nil
 }
 

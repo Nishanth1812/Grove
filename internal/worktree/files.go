@@ -15,7 +15,7 @@ import (
 
 // FileMode returns the tree mode for a regular file with these permissions.
 func FileMode(mode os.FileMode) string {
-	if runtime.GOOS != "windows" && mode&0o111 != 0 {
+	if runtime.GOOS != "windows" && mode&0o100 != 0 {
 		return object.ModeExec
 	}
 	return object.ModeFile
@@ -59,7 +59,7 @@ func Locate(top, target string) (string, os.FileInfo, error) {
 		return "", nil, err
 	}
 	if rel == "." {
-		info, err := os.Lstat(top)
+		info, err := os.Stat(top) // the project folder itself may be a link
 		return "", info, err
 	}
 
