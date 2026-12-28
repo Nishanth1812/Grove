@@ -133,3 +133,41 @@ func TestIgnoreWarnsRatherThanSilentlyMatchingNothing(t *testing.T) {
 		t.Errorf("silently ignores nothing")
 	}
 }
+
+// Ignoring letter case must not turn a [ ] class inside out.
+func TestIgnoreClassesAndLetterCase(t *testing.T) {
+	folds := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	for _, c := range []struct {
+		pattern, name string
+		folded, exact bool // wanted where case is ignored, and where it is not
+	}{
+		{"[^a]*.txt", "A.txt", false, true},
+		{"[^a]*.txt", "b.txt", true, true},
+		{"[^a-z]", "Z", false, true},
+		{"[^Z-a]", "a", false, false},
+		{"[^Z-a]", "A", false, true},
+		{"[Z-a]", "A", true, false},
+		{"[Z-a]", "_", true, true},
+		{"Thumbs.db", "thumbs.DB", true, false},
+		{`\d`, "d", true, true}, // a backslash only escapes
+		{`\d`, "5", false, false},
+		{"a.(b)+", "a.(b)+", true, true},
+		{"a.b", "axb", false, false},
+		{`[a\-z]`, "-", true, true}, // an escaped dash is a dash, not a range
+		{`[a\-z]`, "b", false, false},
+		{"?.go", "é.go", true, true},
+	} {
+		want := c.exact
+		if folds {
+			want = c.folded
+		}
+		if got := readIgnore(t, c.pattern+"\n", io.Discard).Ignored(c.name, false); got != want {
+			t.Errorf("%s on %q = %v, want %v", c.pattern, c.name, got, want)
+		}
+	}
+	var warn bytes.Buffer
+	readIgnore(t, "[z-a]\n", &warn) // a range that holds nothing
+	if !strings.Contains(warn.String(), "[z-a]") {
+		t.Errorf("no warning for an empty range: %q", warn.String())
+	}
+}

@@ -199,3 +199,23 @@ func linkDir(t *testing.T, target, link string) {
 		t.Fatalf("link %s: %v", link, err)
 	}
 }
+
+func TestCompareLinkedFolderThatDiffersInCase(t *testing.T) {
+	top := t.TempDir()
+	e := put(t, top, "dir/a.txt", "x")
+	if err := os.Rename(filepath.Join(top, "dir"), filepath.Join(top, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(top, "moved"), filepath.Join(top, "DIR")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("DIR", filepath.Join(top, "dir")); err != nil {
+		t.Skipf("letter case is ignored here, or no symlinks: %v", err)
+	}
+
+	st := compare(t, top, []index.Entry{e}, []index.Entry{e}, "")
+	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'D'}}
+	if !slices.Equal(st.Changes, want) || !slices.Equal(st.Untracked, []string{"DIR/"}) {
+		t.Fatalf("changes %+v, untracked %v", st.Changes, st.Untracked)
+	}
+}

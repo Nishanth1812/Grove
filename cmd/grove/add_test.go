@@ -625,8 +625,17 @@ func TestAddByNameAfterAnIgnoredListedPathChangedLetterCase(t *testing.T) {
 			}
 		}
 
+		env.WriteFile("Out/untracked.txt", []byte("x\n"))
 		if res := env.RunGrove("add", path); res.ExitCode != 0 {
 			t.Errorf("add %s: %s", path, res.Stderr)
+		}
+		// The renamed path takes its new spelling, and nothing new slips in.
+		want := "Out/tracked.txt tracked.log"
+		if path == "Tracked.log" {
+			want = "Tracked.log out/tracked.txt"
+		}
+		if got := staged(env); got != want {
+			t.Errorf("add %s listed %q, want %q", path, got, want)
 		}
 	}
 }

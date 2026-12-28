@@ -160,26 +160,26 @@ func (l Listed) Has(top, rel string, info os.FileInfo) bool {
 
 type pathSet struct {
 	exact  map[string]bool
-	folded map[string]string // path to path, letter case folded where names ignore it
+	folded map[string]string          // lower-case path to path
+	names  map[string]map[string]bool // cache: the names each folder holds
 }
 
 func newPathSet() pathSet {
-	return pathSet{map[string]bool{}, map[string]string{}}
+	return pathSet{map[string]bool{}, map[string]string{}, map[string]map[string]bool{}}
 }
 
 func (s pathSet) add(p string) {
 	s.exact[p] = true
-	s.folded[foldCase(p)] = p
+	s.folded[strings.ToLower(p)] = p
 }
 
 // find returns how the set spells the file or folder that is on disk at rel, or
-// "". On Windows and macOS the spellings can differ in letter case; elsewhere
-// such a name is another file.
+// "". The spellings can differ in letter case where the file system ignores it.
 func (s pathSet) find(top, rel string, info func() (os.FileInfo, error)) string {
 	if s.exact[rel] {
 		return rel
 	}
-	other, ok := s.folded[foldCase(rel)]
+	other, ok := s.folded[strings.ToLower(rel)]
 	if !ok {
 		return ""
 	}
@@ -191,7 +191,29 @@ func (s pathSet) find(top, rel string, info func() (os.FileInfo, error)) string 
 	if err != nil || !os.SameFile(here, there) {
 		return ""
 	}
+	// Where letter case matters, a folder holding the listed spelling too means
+	// it is a second name: a hard link or a link to a folder.
+	disk, list := strings.Split(rel, "/"), strings.Split(other, "/")
+	for i := range min(len(disk), len(list)) {
+		if disk[i] != list[i] && s.holds(filepath.Join(top, filepath.Join(disk[:i]...)), list[i]) {
+			return ""
+		}
+	}
 	return other
+}
+
+// holds reports whether dir has an entry spelled exactly name.
+func (s pathSet) holds(dir, name string) bool {
+	names, ok := s.names[dir]
+	if !ok {
+		entries, _ := os.ReadDir(dir) // an unreadable folder holds no names
+		names = make(map[string]bool, len(entries))
+		for _, e := range entries {
+			names[e.Name()] = true
+		}
+		s.names[dir] = names
+	}
+	return names[name]
 }
 
 // Files finds the regular files under dir, a folder of the project at top given

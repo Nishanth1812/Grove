@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode/utf8"
@@ -17,13 +18,14 @@ import (
 const IgnoreFile = ".groveignore"
 
 // Ignore holds the patterns of a project's ignore file. Each pattern is matched
-// against single names. The zero value ignores nothing.
+// against single names: * and ? stand for characters, [a-z] for a set of them,
+// and a backslash escapes. The zero value ignores nothing.
 type Ignore struct {
 	patterns []pattern
 }
 
 type pattern struct {
-	glob    string
+	name    *regexp.Regexp
 	dirOnly bool // written with a trailing slash
 }
 
@@ -58,11 +60,12 @@ func ReadIgnore(top string, warn io.Writer) (Ignore, error) {
 			continue
 		}
 		glob, dirOnly := strings.CutSuffix(line, "/")
-		if _, err := path.Match(glob, ""); err != nil || glob == "" || strings.HasPrefix(glob, "!") || strings.Contains(glob, "/") {
+		name, err := compile(glob)
+		if err != nil || glob == "" || strings.HasPrefix(glob, "!") || strings.Contains(glob, "/") {
 			fmt.Fprintf(warn, "warning: %s: unsupported line %q ignores nothing; use a file or folder name\n", IgnoreFile, line)
 			continue
 		}
-		ig.patterns = append(ig.patterns, pattern{glob, dirOnly})
+		ig.patterns = append(ig.patterns, pattern{name, dirOnly})
 	}
 	return ig, nil
 }
@@ -87,21 +90,55 @@ func (ig Ignore) match(name string, isDir bool) bool {
 		if p.dirOnly && !isDir {
 			continue
 		}
-		// Both ways, because lowering a range such as [Z-a] can empty it.
-		exact, _ := path.Match(p.glob, name)
-		folded, _ := path.Match(foldCase(p.glob), foldCase(name))
-		if exact || folded {
+		if p.name.MatchString(name) {
 			return true
 		}
 	}
 	return false
 }
 
-// foldCase makes names compare without letter case where file systems usually
-// ignore it, as Git does there.
-func foldCase(s string) string {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.ToLower(s)
+// compile turns a name pattern into a regular expression. Matching it without
+// letter case, as Git does on Windows and macOS, then works for [ ] sets too.
+func compile(glob string) (*regexp.Regexp, error) {
+	if _, err := path.Match(glob, ""); err != nil {
+		return nil, err
 	}
-	return s
+	expr := "(?s)^"
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		expr = "(?is)^"
+	}
+	inSet := false
+	for i := 0; i < len(glob); i++ {
+		c := glob[i : i+1] // bytes of a longer character pass through unchanged
+		switch {
+		case c == `\` && i+1 < len(glob):
+			i++
+			if c = glob[i : i+1]; c == "-" {
+				expr += `\-` // QuoteMeta leaves it, but in a set it means a range
+			} else {
+				expr += regexp.QuoteMeta(c)
+			}
+		case inSet:
+			inSet = c != "]"
+			if c == "-" || c == "]" {
+				expr += c
+			} else {
+				expr += regexp.QuoteMeta(c)
+			}
+		case c == "[":
+			inSet = true
+			expr += c
+			if strings.HasPrefix(glob[i+1:], "^") {
+				i++
+				expr += "^"
+			}
+		case c == "*":
+			expr += ".*"
+		case c == "?":
+			expr += "."
+		default:
+			expr += regexp.QuoteMeta(c)
+		}
+	}
+	return regexp.Compile(expr + "$")
 }
