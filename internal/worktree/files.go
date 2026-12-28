@@ -1,0 +1,131 @@
+package worktree
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Nishanth1812/grove/internal/object"
+)
+
+// Locate finds target, an absolute path, in the project at top. It returns the
+// path relative to top with forward slashes ("" for top itself), spelled as it
+// is on disk, and the file's details, which are nil if nothing is there.
+// It refuses paths outside the project, inside repository folders, or reached
+// through a linked folder.
+func Locate(top, target string) (string, os.FileInfo, error) {
+	rel, err := filepath.Rel(top, target)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", nil, fmt.Errorf("%s is outside the project %s", target, top)
+	}
+	if rel == "." {
+		info, err := os.Lstat(top)
+		return "", info, err
+	}
+
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for _, part := range parts {
+		if strings.EqualFold(part, ".grove") || strings.EqualFold(part, ".git") {
+			return "", nil, fmt.Errorf("%s: %s holds repository data and is never added", target, part)
+		}
+	}
+
+	dir := top
+	for i, part := range parts {
+		info, err := os.Lstat(filepath.Join(dir, part))
+		if errors.Is(err, os.ErrNotExist) {
+			return strings.Join(parts, "/"), nil, nil
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if parts[i], err = nameOnDisk(dir, part, info); err != nil {
+			return "", nil, err
+		}
+		if err := object.ValidateEntryName(parts[i]); err != nil {
+			return "", nil, fmt.Errorf("%s: %w", target, err)
+		}
+		if i == len(parts)-1 {
+			return strings.Join(parts, "/"), info, nil
+		}
+		if info.Mode().IsRegular() {
+			break // nothing can be inside a file
+		}
+		if !info.IsDir() {
+			return "", nil, fmt.Errorf("%s is reached through a link", target)
+		}
+		dir = filepath.Join(dir, parts[i])
+	}
+	return strings.Join(parts, "/"), nil, nil
+}
+
+// nameOnDisk returns how dir spells the entry that name opened, which can
+// differ in letter case on Windows and macOS.
+func nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if e.Name() == name {
+			return name, nil
+		}
+	}
+	found := name
+	for _, e := range entries {
+		if other, err := e.Info(); err == nil && os.SameFile(other, info) {
+			found = e.Name()
+			if strings.EqualFold(found, name) {
+				break
+			}
+		}
+	}
+	return found, nil
+}
+
+// Files lists the regular files under dir, a folder of the project at top given
+// as a slash path ("" for top itself). It skips .grove and .git, and skips
+// links and special files with a warning.
+func Files(top, dir string, warn io.Writer) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(top, filepath.FromSlash(dir)))
+	if err != nil {
+		return nil, err
+	}
+
+	var files []string
+	for _, de := range entries {
+		name := de.Name()
+		// Repository metadata is never tracked, whatever its letter case.
+		if strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git") {
+			continue
+		}
+		rel := name
+		if dir != "" {
+			rel = dir + "/" + name
+		}
+
+		switch {
+		case de.Type()&os.ModeSymlink != 0:
+			fmt.Fprintf(warn, "warning: skipping unsupported symbolic link %s\n", rel)
+		case !de.IsDir() && !de.Type().IsRegular():
+			fmt.Fprintf(warn, "warning: skipping unsupported file %s\n", rel)
+		default:
+			if err := object.ValidateEntryName(name); err != nil {
+				return nil, fmt.Errorf("%s: %w", rel, err)
+			}
+			if !de.IsDir() {
+				files = append(files, rel)
+				continue
+			}
+			inside, err := Files(top, rel, warn)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, inside...)
+		}
+	}
+	return files, nil
+}

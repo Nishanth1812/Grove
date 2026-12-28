@@ -1,0 +1,356 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/testutil"
+)
+
+// pair is a Grove project and a Git one that are given the same files.
+type pair struct{ grove, git *testutil.Env }
+
+func newPair(t *testing.T) pair {
+	p := pair{testutil.New(t), testutil.New(t)}
+	p.grove.MustRunGrove("init")
+	p.git.MustRunGit("init")
+	p.git.MustRunGit("config", "core.quotepath", "false")
+	return p
+}
+
+func (p pair) write(path, content string) {
+	p.grove.T.Helper()
+	p.grove.WriteFile(path, []byte(content))
+	p.git.WriteFile(path, []byte(content))
+}
+
+func (p pair) remove(path string) {
+	p.grove.T.Helper()
+	for _, env := range []*testutil.Env{p.grove, p.git} {
+		if err := os.RemoveAll(filepath.Join(env.Dir, filepath.FromSlash(path))); err != nil {
+			env.T.Fatal(err)
+		}
+	}
+}
+
+func (p pair) add(paths ...string) {
+	p.grove.T.Helper()
+	p.grove.MustRunGrove(append([]string{"add"}, paths...)...)
+	p.git.MustRunGit(append([]string{"add"}, paths...)...)
+}
+
+// sameList checks that both staging lists match and returns the listed paths.
+func (p pair) sameList() []string {
+	p.grove.T.Helper()
+	grove := p.grove.MustRunGrove("ls-files", "--stage").Stdout
+	if git := p.git.MustRunGit("ls-files", "--stage").Stdout; grove != git {
+		p.grove.T.Fatalf("staging lists differ\ngrove:\n%s\ngit:\n%s", grove, git)
+	}
+	return stagedPaths(grove)
+}
+
+func stagedPaths(out string) []string {
+	var paths []string
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if _, path, ok := strings.Cut(line, "\t"); ok {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func staged(env *testutil.Env) string {
+	env.T.Helper()
+	return strings.Join(stagedPaths(env.MustRunGrove("ls-files", "--stage").Stdout), " ")
+}
+
+func TestAddMatchesRealGit(t *testing.T) {
+	p := newPair(t)
+	p.write("foo.txt", "file\n")
+	p.write("foo/bar.txt", "bar\n")
+	p.write("foo/sub/deep.txt", "deep\n")
+	p.write("hello world.txt", "spaces\n")
+	p.write("café.txt", "unicode\n")
+	p.write("crlf.txt", "a\r\nb\r\n")
+	p.write("left.txt", "not added\n")
+
+	p.add("hello world.txt", "café.txt", "crlf.txt", "foo.txt")
+	if got := p.sameList(); len(got) != 4 {
+		t.Fatalf("listed %v", got)
+	}
+	p.add("foo")
+	p.sameList()
+
+	// Adding again replaces the line.
+	p.write("foo.txt", "file v2\n")
+	p.add("foo.txt", "foo.txt")
+	p.sameList()
+
+	p.add(".")
+	if got := p.sameList(); len(got) != 7 {
+		t.Fatalf("listed %v", got)
+	}
+	assertNoLock(t, p.grove)
+}
+
+func TestAddExecutableFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no executable bit")
+	}
+	p := newPair(t)
+	p.write("run.sh", "#!/bin/sh\n")
+	for _, env := range []*testutil.Env{p.grove, p.git} {
+		if err := os.Chmod(filepath.Join(env.Dir, "run.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.add("run.sh")
+	p.sameList()
+}
+
+func TestAddKeepsTheListedModeOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("elsewhere the mode comes from the file")
+	}
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("run.sh", []byte("v1\n"))
+	env.MustRunGrove("add", "run.sh")
+
+	file := filepath.Join(env.Dir, ".grove", index.FileName)
+	entries, err := index.Read(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries[0].Mode = "100755"
+	if err := index.Write(file, entries); err != nil {
+		t.Fatal(err)
+	}
+
+	env.WriteFile("run.sh", []byte("v2\n"))
+	env.MustRunGrove("add", "run.sh")
+	if out := env.MustRunGrove("ls-files", "--stage").Stdout; !strings.HasPrefix(out, "100755 ") {
+		t.Fatalf("mode lost: %s", out)
+	}
+}
+
+func TestAddTakesDeletedFilesOffTheList(t *testing.T) {
+	p := newPair(t)
+	p.write("a.txt", "a\n")
+	p.write("b.txt", "b\n")
+	p.write("dir/c.txt", "c\n")
+	p.write("dir/d.txt", "d\n")
+	p.add(".")
+
+	p.remove("a.txt")
+	p.add("a.txt")
+	p.sameList()
+
+	p.remove("dir/c.txt")
+	p.add("dir")
+	p.sameList()
+
+	p.remove("b.txt")
+	p.remove("dir")
+	p.add(".")
+	if got := p.sameList(); len(got) != 0 {
+		t.Fatalf("listed %v", got)
+	}
+}
+
+func TestAddWhenFilesAndFoldersSwap(t *testing.T) {
+	for _, target := range []string{".", "x/y"} {
+		t.Run("file to folder, add "+target, func(t *testing.T) {
+			p := newPair(t)
+			p.write("x", "file\n")
+			p.add("x")
+			p.remove("x")
+			p.write("x/y", "inside\n")
+			p.add(target)
+			if got := p.sameList(); strings.Join(got, " ") != "x/y" {
+				t.Fatalf("listed %v", got)
+			}
+		})
+	}
+	for _, target := range []string{".", "x"} {
+		t.Run("folder to file, add "+target, func(t *testing.T) {
+			p := newPair(t)
+			p.write("x/y/z", "inside\n")
+			p.add(".")
+			p.remove("x")
+			p.write("x", "file\n")
+			p.add(target)
+			if got := p.sameList(); strings.Join(got, " ") != "x" {
+				t.Fatalf("listed %v", got)
+			}
+		})
+	}
+}
+
+func TestAddFromSubfolderAndOnlyProjectFiles(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("top.txt", []byte("t\n"))
+	env.WriteFile("a/one.txt", []byte("1\n"))
+	env.WriteFile("a/b/two.txt", []byte("2\n"))
+	env.WriteFile("a/.git/config", []byte("x\n"))
+	env.WriteFile("a/b/c/.Grove/HEAD", []byte("x\n"))
+	sub := filepath.Join(env.Dir, "a", "b")
+
+	res := env.RunGroveIn(sub, "add", "two.txt", "../one.txt")
+	if res.ExitCode != 0 {
+		t.Fatal(res.Stderr)
+	}
+	if got := staged(env); got != "a/b/two.txt a/one.txt" {
+		t.Fatalf("listed %q", got)
+	}
+	env.MustRunGrove("add", filepath.Join(env.Dir, "a"), filepath.Join(env.Dir, "top.txt"))
+	if got := staged(env); got != "a/b/two.txt a/one.txt top.txt" {
+		t.Fatalf("listed %q", got)
+	}
+}
+
+func TestAddRefusesAndStagesNothing(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("a.txt", []byte("a\n"))
+	env.WriteFile("new.txt", []byte("n\n"))
+	env.WriteFile("plain", []byte("p\n"))
+	env.MustRunGrove("add", "a.txt")
+	before := string(env.ReadFile(".grove/" + index.FileName))
+
+	outside := filepath.Join(t.TempDir(), "out.txt")
+	if err := os.WriteFile(outside, []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		"missing.txt", "missing/deeper.txt", "plain/child", "", "-A",
+		outside, "..", ".grove", ".grove/HEAD", ".GROVE/config",
+	} {
+		res := env.RunGrove("add", "new.txt", bad)
+		if res.ExitCode == 0 || res.Stdout != "" || res.Stderr == "" {
+			t.Errorf("add %q: exit=%d stderr=%q", bad, res.ExitCode, res.Stderr)
+		}
+		assertNoLock(t, env)
+	}
+	if res := env.RunGrove("add"); res.ExitCode == 0 {
+		t.Error("add with no paths succeeded")
+	}
+	if got := string(env.ReadFile(".grove/" + index.FileName)); got != before {
+		t.Fatalf("list changed:\n%s", got)
+	}
+
+	env.WriteFile(".grove/lock", nil)
+	res := env.RunGrove("add", "new.txt")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "locked") {
+		t.Fatalf("expected a lock error, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+}
+
+func TestAddDoesNotFollowLinkedFolders(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("s\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkFolder(t, outside, filepath.Join(env.Dir, "link"))
+	env.WriteFile("real.txt", []byte("r\n"))
+
+	for _, bad := range []string{"link", "link/secret.txt", "link/missing"} {
+		if res := env.RunGrove("add", bad); res.ExitCode == 0 {
+			t.Errorf("add %q succeeded", bad)
+		}
+	}
+	res := env.MustRunGrove("add", ".")
+	if !strings.Contains(res.Stderr, "link") {
+		t.Errorf("expected a warning about the link, got %q", res.Stderr)
+	}
+	if got := staged(env); got != "real.txt" {
+		t.Fatalf("listed %q", got)
+	}
+}
+
+func linkFolder(t *testing.T, target, link string) {
+	t.Helper()
+	var err error
+	if runtime.GOOS == "windows" {
+		err = exec.Command("cmd", "/c", "mklink", "/J", link, target).Run()
+	} else {
+		err = os.Symlink(target, link)
+	}
+	if err != nil {
+		t.Fatalf("link %s: %v", link, err)
+	}
+}
+
+func TestAddSpellsPathsAsTheyAreOnDisk(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("Dir/ReadMe.md", []byte("v1\n"))
+	if _, err := os.Stat(filepath.Join(env.Dir, "dir", "readme.md")); err != nil {
+		t.Skip("this file system tells letter cases apart")
+	}
+
+	env.MustRunGrove("add", "dir/readme.MD")
+	if got := staged(env); got != "Dir/ReadMe.md" {
+		t.Fatalf("listed %q", got)
+	}
+
+	// A rename that only changes letter case replaces the line.
+	old, renamed := filepath.Join(env.Dir, "Dir", "ReadMe.md"), filepath.Join(env.Dir, "Dir", "README.md")
+	if err := os.Rename(old, renamed); err != nil {
+		t.Fatal(err)
+	}
+	env.MustRunGrove("add", "Dir/README.md")
+	if got := staged(env); got != "Dir/README.md" {
+		t.Fatalf("listed %q", got)
+	}
+}
+
+func TestMissingListStartsFromTheCurrentCommit(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("kept.txt", []byte("k\n"))
+	env.WriteFile("dir/also.txt", []byte("a\n"))
+	env.MustRunGrove("add", ".")
+	env.MustRunGrove("commit", "-m", "first")
+	want := env.MustRunGrove("ls-files", "--stage").Stdout
+
+	if err := os.Remove(filepath.Join(env.Dir, ".grove", index.FileName)); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.MustRunGrove("ls-files", "--stage").Stdout; got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	env.WriteFile("new.txt", []byte("n\n"))
+	env.MustRunGrove("add", "new.txt")
+	if got := staged(env); got != "dir/also.txt kept.txt new.txt" {
+		t.Fatalf("listed %q", got)
+	}
+}
+
+func TestLsFilesErrors(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	if out := env.MustRunGrove("ls-files", "--stage").Stdout; out != "" {
+		t.Fatalf("empty list printed %q", out)
+	}
+	for _, args := range [][]string{{"ls-files"}, {"ls-files", "-x"}, {"ls-files", "--stage", "a"}} {
+		if res := env.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
+			t.Errorf("grove %v: exit=%d stdout=%q", args, res.ExitCode, res.Stdout)
+		}
+	}
+	env.WriteFile(".grove/"+index.FileName, []byte("grove-index 9\n"))
+	for _, args := range [][]string{{"ls-files", "--stage"}, {"add", "."}} {
+		res := env.RunGrove(args...)
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "version") {
+			t.Errorf("grove %v: exit=%d stderr=%q", args, res.ExitCode, res.Stderr)
+		}
+	}
+}

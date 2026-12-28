@@ -86,7 +86,7 @@ func writeDir(dir, relPrefix, objectsDir string, warn io.Writer) (string, bool, 
 		}
 
 		entries = append(entries, object.TreeEntry{
-			Mode: fileMode(info.Mode()),
+			Mode: FileMode(info.Mode()),
 			Name: name,
 			ID:   blobID,
 		})
@@ -108,7 +108,8 @@ func writeDir(dir, relPrefix, objectsDir string, warn io.Writer) (string, bool, 
 	return treeID, len(entries) > 0, nil
 }
 
-func fileMode(mode os.FileMode) string {
+// FileMode returns the tree mode for a regular file with these permissions.
+func FileMode(mode os.FileMode) string {
 	if runtime.GOOS != "windows" && mode&0o111 != 0 {
 		return object.ModeExec
 	}
