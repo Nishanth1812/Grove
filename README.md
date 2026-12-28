@@ -54,11 +54,11 @@ Implemented commands so far:
 - `grove commit -m <message>` — snapshot the project and move the current branch to the new commit
 - `grove branch [<name>]` — list branches, or create one at the current commit
 - `grove rev-parse <rev>` — turn `HEAD`, a branch name or a short ID into a full ID
+- `grove help [<command>]` — list commands or show usage for a command
 
 `.git` and `.grove` folders are never included in a snapshot. Until `.groveignore` arrives (Phase 7), `commit` includes every other file in the project.
 
 Commands that change branches take `.grove/lock`. If a command crashed and left it behind, delete the file.
-- `grove help [<command>]` — list commands or show usage for a command
 
 ## Roadmap
 

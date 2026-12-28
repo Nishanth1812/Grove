@@ -101,7 +101,9 @@ func CreateBranch(r *repo.Repo, name, id string) error {
 	if err := ValidateBranchName(name); err != nil {
 		return err
 	}
-	if _, err := os.Stat(branchPath(r, name)); err == nil {
+	path := branchPath(r, name)
+	// A folder with no files in it is left over from a failed write, not a branch.
+	if info, err := os.Stat(path); err == nil && (!info.IsDir() || removeEmptyDirs(path) != nil) {
 		return fmt.Errorf("%w: %s (or branches under %s/)", ErrBranchExists, name, name)
 	}
 	parts := strings.Split(name, "/")
@@ -111,7 +113,22 @@ func CreateBranch(r *repo.Repo, name, id string) error {
 			return fmt.Errorf("%w: %s, so %s cannot be created", ErrBranchExists, prefix, name)
 		}
 	}
-	return writeRef(branchPath(r, name), id)
+	return writeRef(path, id)
+}
+
+// removeEmptyDirs removes dir and the folders under it. It fails, keeping
+// them, if any holds a file.
+func removeEmptyDirs(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			_ = removeEmptyDirs(filepath.Join(dir, e.Name()))
+		}
+	}
+	return os.Remove(dir)
 }
 
 // ListBranches returns all branch names in byte order.
@@ -143,11 +160,13 @@ func ListBranches(r *repo.Repo) ([]string, error) {
 // safety rules to each slash-separated part.
 func ValidateBranchName(name string) error {
 	bad := name == "HEAD" || name == "@" ||
-		strings.HasPrefix(name, "-") || strings.HasSuffix(name, ".") ||
+		strings.HasPrefix(name, "-") ||
 		strings.Contains(name, "..") || strings.Contains(name, "@{") ||
-		strings.ContainsAny(name, " ~^:?*[") || strings.ContainsFunc(name, unicode.IsControl)
+		strings.ContainsAny(name, ` ~^:?*["<>|`) || strings.ContainsFunc(name, unicode.IsControl)
 	for _, part := range strings.Split(name, "/") {
-		bad = bad || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") ||
+		// Windows drops trailing dots and ignores case, so check each part that way.
+		bad = bad || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".") ||
+			strings.HasSuffix(strings.ToLower(part), ".lock") ||
 			object.ValidateEntryName(part) != nil
 	}
 	if bad {
@@ -196,6 +215,9 @@ func isID(s string) bool {
 // writeRef replaces a ref file through a temporary file and a rename, so a
 // crash leaves either the old ID or the new one.
 func writeRef(path, id string) error {
+	if !isID(id) {
+		return fmt.Errorf("write ref: %q is not a commit ID", id)
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("write ref: %w", err)

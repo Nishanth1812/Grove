@@ -87,3 +87,36 @@ func TestRealGitReadsGroveHistory(t *testing.T) {
 	}
 	env.MustRunGit("fsck", "--full", "--strict")
 }
+
+func TestDamagedHeadRefusesAndUnlocks(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("a.txt", []byte("a\n"))
+	blob := strings.TrimSpace(env.MustRunGrove("hash-object", "-w", "a.txt").Stdout)
+
+	for _, head := range []string{"junk", "1234567890123456789012345678901234567890", blob} {
+		env.WriteFile(".grove/HEAD", []byte(head+"\n"))
+		for _, args := range [][]string{{"branch", "new"}, {"commit", "-m", "x"}} {
+			if res := env.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
+				t.Errorf("HEAD %q, grove %v: exit=%d stdout=%q", head, args, res.ExitCode, res.Stdout)
+			}
+			assertNoLock(t, env)
+		}
+		if got := string(env.ReadFile(".grove/HEAD")); got != head+"\n" {
+			t.Fatalf("HEAD changed to %q", got)
+		}
+	}
+}
+
+func TestLogOfAnotherBranch(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	c1 := commitFile(env, "one\n", "first")
+	env.MustRunGrove("branch", "old")
+	c2 := commitFile(env, "two\n", "second")
+
+	out := env.MustRunGrove("log", "old").Stdout
+	if !strings.Contains(out, "commit "+c1) || strings.Contains(out, c2) {
+		t.Fatalf("log old = %q", out)
+	}
+}

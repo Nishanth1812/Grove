@@ -171,3 +171,70 @@ func TestResolve(t *testing.T) {
 		}
 	}
 }
+
+func TestNamesThatBreakOtherSystems(t *testing.T) {
+	for _, name := range []string{`a"b`, "a<b", "a>b", "a|b", "a./b", "foo.LOCK", "a.Lock/b"} {
+		if err := refs.ValidateBranchName(name); !errors.Is(err, refs.ErrInvalidBranchName) {
+			t.Errorf("%q: expected ErrInvalidBranchName, got %v", name, err)
+		}
+	}
+}
+
+func TestLeftoverFoldersDoNotBlockABranch(t *testing.T) {
+	r := newRepo(t)
+	must(t, os.MkdirAll(r.Path("refs", "heads", "sub", "x", "y"), 0o755))
+	must(t, refs.CreateBranch(r, "sub", idA))
+	if got := readFile(t, r.Path("refs", "heads", "sub")); got != idA+"\n" {
+		t.Fatalf("branch file = %q", got)
+	}
+}
+
+func TestBadIDIsNeverWritten(t *testing.T) {
+	r := newRepo(t)
+	must(t, refs.UpdateHead(r, readHead(t, r), idA))
+	for _, id := range []string{"", "abc", "ABCDEF1111111111111111111111111111111111"} {
+		if err := refs.UpdateHead(r, readHead(t, r), id); err == nil {
+			t.Errorf("UpdateHead(%q): expected an error", id)
+		}
+		if err := refs.CreateBranch(r, "other", id); err == nil {
+			t.Errorf("CreateBranch(%q): expected an error", id)
+		}
+	}
+	if got := readFile(t, r.Path("refs", "heads", "main")); got != idA+"\n" {
+		t.Fatalf("main = %q", got)
+	}
+}
+
+func TestResolvePrecedenceAndAmbiguity(t *testing.T) {
+	r := newRepo(t)
+	blob, err := object.Write(r.Path("objects"), object.TypeBlob, []byte("x"))
+	must(t, err)
+
+	// A branch name wins over a short or full object ID spelled the same way.
+	for _, name := range []string{blob[:6], blob} {
+		must(t, refs.CreateBranch(r, name, idA))
+		if got, err := refs.Resolve(r, name); err != nil || got != idA {
+			t.Errorf("Resolve(%q) = %q, %v; want the branch", name, got, err)
+		}
+	}
+
+	// Two object files sharing a prefix.
+	must(t, os.MkdirAll(r.Path("objects", "ab"), 0o755))
+	for _, tail := range []string{"cd" + idA[:36], "cd" + idB[:36]} {
+		must(t, os.WriteFile(r.Path("objects", "ab", tail), nil, 0o644))
+	}
+	if _, err := refs.Resolve(r, "abcd"); !errors.Is(err, object.ErrAmbiguousID) {
+		t.Errorf("Resolve(abcd): expected ErrAmbiguousID, got %v", err)
+	}
+}
+
+func TestBranchFolderClashReadsAsMissing(t *testing.T) {
+	r := newRepo(t)
+	must(t, refs.CreateBranch(r, "a/b", idA))
+	must(t, refs.CreateBranch(r, "main", idA))
+	for _, name := range []string{"a", "main/sub"} {
+		if id, err := refs.ReadBranch(r, name); err != nil || id != "" {
+			t.Errorf("ReadBranch(%q) = %q, %v; want no branch", name, id, err)
+		}
+	}
+}
