@@ -74,7 +74,7 @@ func ValidateEntryName(name string) error {
 	// that HFS+ ignores, and ":stream" after a name.
 	meta, _, _ := strings.Cut(strings.Map(dropIgnorable, name), ":")
 	meta = strings.ToLower(strings.TrimRight(meta, ". "))
-	if meta == ".grove" || meta == ".git" {
+	if meta == ".grove" || meta == ".git" || isShortAlias(meta, "grove") || isShortAlias(meta, "git") || isWindowsReserved(meta) {
 		return fmt.Errorf("%w: %q", ErrUnsafeName, name)
 	}
 
@@ -118,7 +118,7 @@ func isShortAlias(lower, prefix string) bool {
 func isWindowsReserved(lower string) bool {
 	stem, _, _ := strings.Cut(lower, ".")
 	switch strings.TrimRight(stem, " ") {
-	case "con", "prn", "aux", "nul",
+	case "con", "prn", "aux", "nul", "conin$", "conout$",
 		"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
 		"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9":
 		return true

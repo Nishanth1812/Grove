@@ -140,7 +140,7 @@ func TestTreeValidationErrors(t *testing.T) {
 }
 
 func TestValidateEntryNameSeesDisguisedNames(t *testing.T) {
-	for _, name := range []string{".g\u200cit", ".gr\u200cove", "\ufeff.git", ".git::$INDEX_ALLOCATION", ".grove:x", "aux .txt", "nul .log"} {
+	for _, name := range []string{".g\u200cit", ".gr\u200cove", "\ufeff.git", ".git::$INDEX_ALLOCATION", ".grove:x", "aux .txt", "nul .log", "git~1:$DATA", "git~1::$INDEX_ALLOCATION", "grove~1:x", "aux:$DATA", "CONIN$", "conout$", "g\u200cit~1", "gr\u200cove~1"} {
 		if object.ValidateEntryName(name) == nil {
 			t.Errorf("%q accepted", name)
 		}
