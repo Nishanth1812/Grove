@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - dev
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -55,3 +57,85 @@ jobs:
 
       - name: Build binary
         run: go build ./cmd/grove
+
+  # The downloads are built and checked on every run, so that they are known to
+  # work before a tag. Only a tag goes on to draft a release.
+  package:
+    name: Build downloads
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Go takes the version number from the tags.
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build and pack
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: bash scripts/package.sh "$RUNNER_TEMP/dist" "$TAG"
+
+      - name: Keep the downloads
+        uses: actions/upload-artifact@v7
+        with:
+          name: downloads
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
+  smoke:
+    name: Try the ${{ matrix.os }}/${{ matrix.arch }} download
+    needs: package
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, os: linux, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, os: linux, arch: arm64 }
+          - { runner: windows-latest, os: windows, arch: amd64 }
+          - { runner: windows-11-arm, os: windows, arch: arm64 }
+          - { runner: macos-15-intel, os: darwin, arch: amd64 }
+          - { runner: macos-latest, os: darwin, arch: arm64 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Get the downloads
+        uses: actions/download-artifact@v8
+        with:
+          name: downloads
+          path: ${{ runner.temp }}/dist
+
+      - name: Unpack and run the quick start
+        shell: bash
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: bash scripts/smoke.sh "$RUNNER_TEMP/dist" ${{ matrix.os }} ${{ matrix.arch }} "$TAG"
+
+  release:
+    name: Draft the release
+    needs: smoke
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Get the downloads
+        uses: actions/download-artifact@v8
+        with:
+          name: downloads
+          path: ${{ runner.temp }}/dist
+
+      - name: Create a draft to be read and published by hand
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/dist/* \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Grove $GITHUB_REF_NAME" \
+            --notes "Download the file for your system, then follow the install steps in the README. The programs are not code-signed, so macOS and Windows may warn you the first time."
