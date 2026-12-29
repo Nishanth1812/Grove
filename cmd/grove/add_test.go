@@ -760,3 +760,36 @@ func TestAddAllListsEachCaseSpellingOnce(t *testing.T) {
 		t.Fatalf("staged %q", got)
 	}
 }
+
+func TestAddRefusesARootedPathOutsideTheProject(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows paths")
+	}
+	e := initEnv(t)
+	e.WriteFile("Windows/x", []byte("x"))
+	if res := e.RunGrove("add", `\Windows\x`); res.ExitCode == 0 {
+		t.Fatalf("staged %s", output(e, "ls-files", "--stage"))
+	}
+	// A drive-relative path on this drive still means the current folder.
+	e.MustRunGrove("add", filepath.VolumeName(e.Dir)+"Windows/x")
+}
+
+func TestAddAllSkipsAnUnsafeName(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("ok", []byte("ok"))
+	e.WriteFile("git~1", []byte("x"))
+	res := e.MustRunGrove("add", ".")
+	if !strings.Contains(res.Stderr, "git~1") {
+		t.Errorf("no warning: %q", res.Stderr)
+	}
+}
+
+func TestAddAllIgnoresALeftoverInitFolder(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile(".grove-init-123/config", []byte("x"))
+	e.WriteFile("a", []byte("a"))
+	e.MustRunGrove("add", ".")
+	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "a" {
+		t.Fatalf("staged %q", got)
+	}
+}

@@ -138,3 +138,16 @@ func TestTreeValidationErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateEntryNameSeesDisguisedNames(t *testing.T) {
+	for _, name := range []string{".g\u200cit", ".gr\u200cove", "\ufeff.git", ".git::$INDEX_ALLOCATION", ".grove:x", "aux .txt", "nul .log"} {
+		if object.ValidateEntryName(name) == nil {
+			t.Errorf("%q accepted", name)
+		}
+	}
+	for _, name := range []string{"a.txt", ".gitignore", ".groveignore", "x\u200cy", "auxiliary .txt"} {
+		if err := object.ValidateEntryName(name); err != nil {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}
