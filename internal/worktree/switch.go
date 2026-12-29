@@ -282,6 +282,9 @@ func shortFirst(a, b string) int {
 // writeFile puts one committed file in place, whole or not at all.
 func writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) {
 	obj, err := object.Read(objectsDir, e.ID)
+	if err == nil && obj.Type != object.TypeBlob {
+		err = fmt.Errorf("object %s is a %s, not a blob", e.ID, obj.Type)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -364,6 +367,10 @@ func removeEmptyTree(dir string) error {
 // takes names that differ only in letter case to be the same.
 func FoldsCase(dir string) bool {
 	a, errA := os.Lstat(dir)
-	b, errB := os.Lstat(filepath.Join(filepath.Dir(dir), strings.ToUpper(filepath.Base(dir))))
+	other := strings.ToUpper(filepath.Base(dir))
+	if other == filepath.Base(dir) {
+		other = strings.ToLower(other)
+	}
+	b, errB := os.Lstat(filepath.Join(filepath.Dir(dir), other))
 	return errA == nil && errB == nil && os.SameFile(a, b)
 }

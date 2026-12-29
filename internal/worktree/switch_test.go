@@ -325,3 +325,64 @@ func TestSwitchApplyReplacesAReadOnlyFile(t *testing.T) {
 		t.Fatalf("folder holds %q", got)
 	}
 }
+
+func TestSwitchCheckWhereCaseIsIgnored(t *testing.T) {
+	top, objects := t.TempDir(), t.TempDir()
+	if !worktree.FoldsCase(filepath.Join(mkdir(t, top, "probe"))) {
+		t.Skip("this disk tells letter cases apart")
+	}
+	from := []index.Entry{stored(t, objects, "Name", "n")}
+	to := []index.Entry{stored(t, objects, "name", "n")}
+	writeData(t, filepath.Join(top, "Name"), "n")
+	s, err := worktree.PlanSwitch(from, to, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(top, objects, from, true); err != nil {
+		t.Fatalf("a change of letter case: %v", err)
+	}
+	writeData(t, filepath.Join(top, "Name"), "edit")
+	if err := s.Check(top, objects, from, true); err == nil {
+		t.Fatal("an edit would be lost")
+	}
+}
+
+func TestFoldsCaseAsksTheDisk(t *testing.T) {
+	top := t.TempDir()
+	lower := worktree.FoldsCase(mkdir(t, top, "lower"))
+	if upper := worktree.FoldsCase(mkdir(t, top, "UPPER")); upper != lower {
+		t.Fatalf("lower says %v, UPPER says %v", lower, upper)
+	}
+}
+
+func TestSwitchRefusesALinkWhereItWouldDeleteAndAnObjectThatIsNoFile(t *testing.T) {
+	top, objects, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	linkDir(t, outside, filepath.Join(top, "d"))
+	writeData(t, filepath.Join(outside, "x"), "x")
+	s, err := worktree.PlanSwitch([]index.Entry{stored(t, objects, "d/x", "x")}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(top, objects, []index.Entry{stored(t, objects, "d/x", "x")}, false); err == nil {
+		t.Error("would delete through a link")
+	}
+
+	tree, err := object.Write(objects, object.TypeTree, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := worktree.Switch{Write: []index.Entry{{Mode: object.ModeFile, ID: tree, Path: "t"}}}
+	tmp := filepath.Join(t.TempDir(), "tmp")
+	if _, err := bad.Apply(top, objects, tmp); err == nil {
+		t.Error("wrote a tree as a file")
+	}
+}
+
+func mkdir(t *testing.T, top, name string) string {
+	t.Helper()
+	dir := filepath.Join(top, name)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
