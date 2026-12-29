@@ -125,6 +125,27 @@ func CreateBranch(r *repo.Repo, name, id string) error {
 	return writeRef(r, branchPath(r, name), id)
 }
 
+// DeleteBranch removes a branch, and the folders its name left empty. The
+// caller holds the repository lock.
+func DeleteBranch(r *repo.Repo, name string) error {
+	if err := ValidateBranchName(name); err != nil {
+		return err
+	}
+	path := branchPath(r, name)
+	if err := checkRefFolders(r, path); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("delete branch %s: %w", name, err)
+	}
+	for dir := filepath.Dir(path); dir != r.Path("refs", "heads"); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil {
+			break // not empty
+		}
+	}
+	return nil
+}
+
 // CheckNewBranch refuses a name that no new branch can have.
 func CheckNewBranch(r *repo.Repo, name string) error {
 	if err := ValidateBranchName(name); err != nil {

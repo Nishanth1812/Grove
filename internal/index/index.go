@@ -126,6 +126,29 @@ func check(entries []Entry) error {
 	return nil
 }
 
+func encode(sorted []Entry) []byte {
+	out := []byte(header + "\n")
+	for _, e := range sorted {
+		out = fmt.Appendf(out, "%s %s %d %d %s\n", e.Mode, e.ID, e.Size, e.MTime, strconv.Quote(e.Path))
+	}
+	return out
+}
+
+// Encode gives a list, in path order, without the sizes and times of its files,
+// so that equal lists are equal byte for byte. Decode reads it back.
+func Encode(entries []Entry) []byte {
+	plain := slices.Clone(entries)
+	for i := range plain {
+		plain[i].Size, plain[i].MTime = 0, 0
+	}
+	return encode(plain)
+}
+
+// Decode reads and checks a list made by Encode.
+func Decode(data []byte) ([]Entry, error) {
+	return parse(string(data))
+}
+
 // Write replaces the staging list through a temporary file and a rename, so a
 // crash leaves either the old list or the new one.
 func Write(file string, entries []Entry) error {
@@ -135,11 +158,7 @@ func Write(file string, entries []Entry) error {
 		return fmt.Errorf("write staging list: %w", err)
 	}
 
-	out := []byte(header + "\n")
-	for _, e := range sorted {
-		out = fmt.Appendf(out, "%s %s %d %d %s\n", e.Mode, e.ID, e.Size, e.MTime, strconv.Quote(e.Path))
-	}
-
+	out := encode(sorted)
 	tmp, err := os.CreateTemp(filepath.Dir(file), ".tmp-*")
 	if err != nil {
 		return fmt.Errorf("write staging list: %w", err)

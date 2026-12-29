@@ -4,16 +4,33 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/repo"
 )
 
 // switchFile holds the commit a switch is heading for, from before the first
-// file changes until HEAD has moved.
+// file changes until HEAD has moved. An undo or redo writes "undo <record>" or
+// "redo <record>" there instead, which older versions refuse to act on.
 const switchFile = "CHECKOUT"
 
-// PendingSwitch returns the commit an unfinished switch was heading for, or "".
+// Replay reads what PendingSwitch returned as an unfinished undo or redo.
+func Replay(pending string) (verb string, record int, ok bool) {
+	verb, number, _ := strings.Cut(pending, " ")
+	record, err := strconv.Atoi(number)
+	ok = (verb == "undo" || verb == "redo") && err == nil && record > 0 && strconv.Itoa(record) == number
+	return verb, record, ok
+}
+
+// BeginReplay records that an undo or redo of a record is under way. The caller
+// holds the repository lock, and ends it with EndSwitch.
+func BeginReplay(r *repo.Repo, verb string, record int) error {
+	return replace(r, r.Path(switchFile), fmt.Sprintf("%s %d", verb, record))
+}
+
+// PendingSwitch returns the commit an unfinished switch was heading for, what
+// Replay reads for an unfinished undo or redo, or "".
 func PendingSwitch(r *repo.Repo) (string, error) {
 	path := r.Path(switchFile)
 	info, err := os.Lstat(path)
@@ -31,7 +48,7 @@ func PendingSwitch(r *repo.Repo) (string, error) {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 	id := strings.TrimRight(string(data), "\r\n")
-	if !isID(id) {
+	if _, _, replay := Replay(id); !replay && !isID(id) {
 		return "", fmt.Errorf("%s is damaged: expected a commit ID", path)
 	}
 	return id, nil
