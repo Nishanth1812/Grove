@@ -449,3 +449,33 @@ func TestPlanSwitchRefusesNamesTooLongOrNotText(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyThatFailsLeavesAReadOnlyFileReadOnly(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows has to clear read-only to replace a file")
+	}
+	top, objects := t.TempDir(), t.TempDir()
+	full := filepath.Join(top, "a")
+	writeData(t, full, "old")
+	if err := os.Chmod(full, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	// A file that is held open cannot be replaced.
+	f, err := os.Open(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	s := worktree.Switch{Write: []index.Entry{stored(t, objects, "a", "new")}}
+	if _, err := s.Apply(top, objects, filepath.Join(t.TempDir(), "tmp")); err == nil {
+		t.Fatal("expected the write to fail")
+	}
+	info, err := os.Lstat(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&0o200 != 0 {
+		t.Errorf("mode is %v, want read-only", info.Mode())
+	}
+}

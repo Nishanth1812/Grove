@@ -414,6 +414,7 @@ func writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) 
 	if err := errors.Join(err, f.Close()); err != nil {
 		return nil, err
 	}
+	readOnly := false
 	if info, err := os.Lstat(target); err == nil {
 		if err := ownName(target, info); err != nil {
 			return nil, err
@@ -423,9 +424,13 @@ func writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) 
 			if err := os.Chmod(target, 0o666); err != nil {
 				return nil, err
 			}
+			readOnly = true
 		}
 	}
 	if err := repo.Rename(tmp, target); err != nil {
+		if readOnly { // the file is still the old one, so leave it as it was
+			err = errors.Join(err, os.Chmod(target, 0o444))
+		}
 		return nil, err
 	}
 	return os.Lstat(target)
