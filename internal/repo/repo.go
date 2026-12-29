@@ -93,7 +93,7 @@ func Init(dir string) (*Repo, error) {
 		return nil, fmt.Errorf("write config: %w", err)
 	}
 
-	if err := os.Rename(tmpDir, groveDir); err != nil {
+	if err := Rename(tmpDir, groveDir); err != nil {
 		if _, statErr := os.Lstat(groveDir); statErr == nil {
 			return nil, fmt.Errorf("%w: %s", ErrAlreadyExists, groveDir)
 		}

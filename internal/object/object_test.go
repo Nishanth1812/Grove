@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nishanth1812/grove/internal/object"
 )
@@ -283,5 +284,47 @@ func TestWriteChecksWhatIsAlreadyThere(t *testing.T) {
 	}
 	if _, err := object.Read(dir, id); err != nil {
 		t.Errorf("empty object was not repaired: %v", err)
+	}
+}
+
+func TestWriteWaitsToReplaceAnEmptyObject(t *testing.T) {
+	dir := t.TempDir()
+	id, err := object.Hash(object.TypeBlob, []byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, id[:2], id[2:])
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	time.AfterFunc(200*time.Millisecond, func() { f.Close() })
+	if _, err := object.Write(dir, object.TypeBlob, []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatChecksALargeObjectWithoutHoldingIt(t *testing.T) {
+	dir := t.TempDir()
+	id, err := object.Write(dir, object.TypeBlob, make([]byte, 64<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	typ, size, err := object.Stat(dir, id)
+	runtime.ReadMemStats(&after)
+	if err != nil || typ != object.TypeBlob || size != 64<<20 {
+		t.Fatalf("Stat = %s %d %v", typ, size, err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 4<<20 {
+		t.Fatalf("allocated %d MB", n>>20)
 	}
 }

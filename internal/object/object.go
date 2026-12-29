@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/Nishanth1812/grove/internal/repo"
 )
 
 // Type identifies a Git-compatible object kind.
@@ -208,7 +210,10 @@ func Write(objectsDir string, objType Type, data []byte) (string, error) {
 		if info, statErr := os.Lstat(dst); statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
 			return id, nil
 		}
-		return "", fmt.Errorf("store object %s: %w", id, err)
+		// An empty leftover that something has open: wait, as for other files.
+		if err := repo.Rename(tmpPath, dst); err != nil {
+			return "", fmt.Errorf("store object %s: %w", id, err)
+		}
 	}
 	tmpPath = ""
 	return id, nil
