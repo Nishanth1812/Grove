@@ -414,10 +414,33 @@ func TestConfigReadsGitSyntax(t *testing.T) {
 	if cfg.UserName != "Jane  Doe" || cfg.UserEmail != "j@e.com" {
 		t.Fatalf("got %q %q", cfg.UserName, cfg.UserEmail)
 	}
-	for _, bad := range []string{"[core]\n\trepositoryformatversion = \"0\n", "[core]\n\tnot a key\n\trepositoryformatversion = 0\n", "[core] junk\n\trepositoryformatversion = 0\n", "[core]\n\trepositoryformatversion = 0\n[user]\n\tname\n"} {
+	for _, bad := range []string{"[core]\n\trepositoryformatversion = \"0\n", "[core]\n\tnot a key\n\trepositoryformatversion = 0\n", "[core] not a key\n\trepositoryformatversion = 0\n", "[core]\n\trepositoryformatversion = 0\n[user]\n\tname\n"} {
 		write(bad)
 		if _, err := r.Config(); err == nil {
 			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+// Git lets a setting follow its section header, and a value run on to the next
+// line after a backslash.
+func TestConfigReadsSettingsOnTheHeaderAndLongLines(t *testing.T) {
+	r, err := repo.Init(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ config, name, email string }{
+		{"[core] repositoryformatversion = 0\n[user] name = A\n[user]email=a@b # c\n", "A", "a@b"},
+		{"[core]\n\trepositoryformatversion = 0\n[user]\n\tname = Jane \\\n  Doe\n\temail = j@\\\r\ne.com\r\n", "Jane   Doe", "j@e.com"},
+		{"[core]\n\trepositoryformatversion = 0\n[user]\n\tname = \"a; \\\n#b\" ; c \\\n\temail = x\\\\\n", "a; #b", "x\\"},
+		{"[core]\n\trepositoryformatversion = 0\n[user]\n\tname = end\\", "end", ""},
+	} {
+		if err := os.WriteFile(r.Path("config"), []byte(c.config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := r.Config()
+		if err != nil || cfg.UserName != c.name || cfg.UserEmail != c.email {
+			t.Errorf("%q: name %q, email %q, %v", c.config, cfg.UserName, cfg.UserEmail, err)
 		}
 	}
 }

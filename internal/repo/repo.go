@@ -205,15 +205,18 @@ func parseConfig(data []byte) (Config, error) {
 
 		if line[0] == '[' {
 			end := closingBracket(line)
-			after := strings.TrimSpace(line[end+1:])
-			if end < 0 || (after != "" && after[0] != '#' && after[0] != ';') {
+			if end < 0 {
 				return Config{}, fmt.Errorf("config line %d: bad section header", lineNum)
 			}
 			section = strings.ToLower(strings.TrimSpace(line[1:end]))
 			if section == "" {
 				return Config{}, fmt.Errorf("config line %d: empty section name", lineNum)
 			}
-			continue
+			// A setting may follow the header on the same line.
+			line = strings.TrimSpace(line[end+1:])
+			if line == "" || line[0] == '#' || line[0] == ';' {
+				continue
+			}
 		}
 
 		if section == "" {
@@ -233,7 +236,16 @@ func parseConfig(data []byte) (Config, error) {
 		if !ok && section == "user" && (key == "name" || key == "email") {
 			return Config{}, fmt.Errorf("config line %d: user.%s needs a value", lineNum, key)
 		}
-		val, err := configValue(val)
+		text := val
+		val, err := configValue(text)
+		// A backslash at the end of a line carries the value on to the next.
+		for errors.Is(err, errLineGoesOn) {
+			var next string
+			next, rest, _ = strings.Cut(rest, "\n")
+			lineNum++
+			text = strings.TrimSuffix(strings.TrimRight(text, " \t\r"), `\`) + next
+			val, err = configValue(text)
+		}
 		if err != nil {
 			return Config{}, fmt.Errorf("config line %d: %w", lineNum, err)
 		}
@@ -288,6 +300,8 @@ func validKey(key string) bool {
 	})
 }
 
+var errLineGoesOn = errors.New("the value goes on to the next line")
+
 // configValue reads the text after "=" as Git does: # and ; start a comment,
 // double quotes keep spaces and comment characters, and a backslash escapes.
 func configValue(s string) (string, error) {
@@ -304,11 +318,11 @@ func configValue(s string) (string, error) {
 			continue
 		case c == '\\':
 			i++
-			const from, to = `"\ntb`, "\"\\\n\t\b"
-			k := -1
-			if i < len(s) {
-				k = strings.IndexByte(from, s[i])
+			if i == len(s) {
+				return "", errLineGoesOn
 			}
+			const from, to = `"\ntb`, "\"\\\n\t\b"
+			k := strings.IndexByte(from, s[i])
 			if k < 0 {
 				return "", errors.New("unsupported backslash escape")
 			}
