@@ -253,31 +253,39 @@ func TestSwitchApplyExecutableBit(t *testing.T) {
 	}
 }
 
-// Windows also opens a long name by a short one such as LONGFI~1, so two names
-// in one commit can be one file.
-func TestPlanSwitchRefusesShortNameClashes(t *testing.T) {
-	for _, c := range []struct {
-		to    []string
-		clash bool
-	}{
-		{[]string{"longfilename.txt", "longfi~1.txt"}, true},
-		{[]string{"d/LONGFI~1.TXT", "d/long file name.txt"}, true},
-		{[]string{"longfo~1", "longfoldername/a"}, true},
-		{[]string{".gitignore", "gi7eb4~1"}, true},
-		{[]string{"longfilename.txt", "longfi~1.md"}, false},
-		{[]string{"a/longfilename.txt", "b/longfi~1.txt"}, false},
-		{[]string{"photo~1.jpg", "other-long-name.jpg"}, false},
-		{[]string{"short.txt", "sho~1.txt"}, false},
+// Windows also opens a long name by a short one such as LONGFI~1. A commit
+// that holds both must still end up with two files.
+func TestSwitchKeepsShortLookingNamesApart(t *testing.T) {
+	top, objects := t.TempDir(), t.TempDir()
+	want := map[string]string{}
+	var to []index.Entry
+	for _, path := range []string{ // in path order
+		"a.html", "a5fab~1.htm",
+		"d/longfoldername/x~1", "d/longfo~1/y",
+		"longfi~1.txt", "longfilename.txt",
+		"longfo~1", "longfoldername/a",
+		"résumé long name.txt", "rsumlo~1.txt",
 	} {
-		var entries []index.Entry
-		for _, p := range c.to {
-			entries = append(entries, entry(t, p, p))
-		}
-		slices.SortFunc(entries, func(a, b index.Entry) int { return strings.Compare(a.Path, b.Path) })
-		_, err := worktree.PlanSwitch(nil, entries, true)
-		if want := c.clash && runtime.GOOS == "windows"; (err != nil) != want {
-			t.Errorf("%q: %v, refused should be %v", c.to, err, want)
-		}
+		to = append(to, stored(t, objects, path, path))
+		want[path] = path
+	}
+	slices.SortFunc(to, func(a, b index.Entry) int { return strings.Compare(a.Path, b.Path) })
+	s, err := worktree.PlanSwitch(nil, to, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(top, objects, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	written, err := s.Apply(top, objects, filepath.Join(t.TempDir(), "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := folder(t, top); !maps.Equal(got, want) {
+		t.Fatalf("folder holds %q", got)
+	}
+	if len(written) != len(to) {
+		t.Fatalf("%d entries for %d files", len(written), len(to))
 	}
 }
 

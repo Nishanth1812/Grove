@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -8,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -28,11 +30,6 @@ type Switch struct {
 func PlanSwitch(from, to []index.Entry, foldCase bool) (Switch, error) {
 	if foldCase {
 		if err := caseClash(to); err != nil {
-			return Switch{}, err
-		}
-	}
-	if runtime.GOOS == "windows" {
-		if err := shortNameClash(to); err != nil {
 			return Switch{}, err
 		}
 	}
@@ -69,42 +66,6 @@ func caseClash(entries []index.Entry) error {
 				return fmt.Errorf("%q and %q differ only in letter case, which this disk ignores", other, name)
 			}
 			seen[strings.ToLower(name)] = name
-		}
-	}
-	return nil
-}
-
-// shortNameClash reports two names in one folder that could be one file on
-// Windows, which also opens a long name by a short one such as LONGFI~1.TXT. A
-// short name is made from the first two characters and the extension, so only
-// those are compared.
-func shortNameClash(entries []index.Entry) error {
-	long := map[string]string{} // folder, start and extension to a name
-	var short [][2]string       // the same key, and the short-looking name
-	for _, e := range entries {
-		dir := ""
-		for _, part := range strings.Split(e.Path, "/") {
-			name := strings.ToLower(part)
-			base, ext := name, ""
-			if i := strings.LastIndexByte(name, '.'); i > 0 {
-				base, ext = name[:i], name[i+1:]
-			}
-			i := strings.LastIndexByte(base, '~')
-			isShort := i > 0 && len(base) <= 8 && len(ext) <= 3 && i < len(base)-1 && strings.Trim(base[i+1:], "0123456789") == ""
-			// What Windows leaves out of a short name, or writes differently.
-			start := strings.NewReplacer(" ", "", ".", "", "+", "_", ",", "_", ";", "_", "=", "_", "[", "_", "]", "_").Replace(base)
-			key := dir + "/" + start[:min(2, len(start))] + "." + ext[:min(3, len(ext))]
-			if isShort {
-				short = append(short, [2]string{key, dir + part})
-			} else if len(base) > 8 || len(ext) > 3 || start != base { // else it has no other name
-				long[key] = dir + part
-			}
-			dir += part + "/"
-		}
-	}
-	for _, s := range short {
-		if other, ok := long[s[0]]; ok {
-			return fmt.Errorf("%q and %q could be one file on Windows", other, s[1])
 		}
 	}
 	return nil
@@ -159,16 +120,8 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 			case err != nil:
 				return err
 			}
-			// A short name such as GIT~1 opens something spelled otherwise,
-			// which could be a repository folder.
-			if base := filepath.Base(full); runtime.GOOS == "windows" && strings.Contains(base, "~") {
-				real, err := nameOnDisk(filepath.Dir(full), base, info)
-				if err != nil {
-					return err
-				}
-				if !strings.EqualFold(real, base) {
-					return fmt.Errorf("%s is another name for %s, so it is left alone", name, real)
-				}
+			if err := ownName(full, info); err != nil {
+				return err
 			}
 			switch {
 			case info.IsDir():
@@ -283,8 +236,14 @@ func (s Switch) Apply(top, objectsDir, tmp string) ([]index.Entry, error) {
 		}
 	}
 
-	written := make([]index.Entry, 0, len(s.Write))
-	for _, e := range s.Write {
+	// Names that look like short names are made first. Windows then gives a long
+	// name beside one a short name that is still free.
+	order := slices.Clone(s.Write)
+	slices.SortStableFunc(order, func(a, b index.Entry) int {
+		return slices.CompareFunc(strings.Split(a.Path, "/"), strings.Split(b.Path, "/"), shortFirst)
+	})
+	written := make([]index.Entry, 0, len(order))
+	for _, e := range order {
 		info, err := writeFile(top, objectsDir, tmp, e)
 		if err != nil {
 			return nil, fmt.Errorf("write %s: %w", e.Path, err)
@@ -293,6 +252,31 @@ func (s Switch) Apply(top, objectsDir, tmp string) ([]index.Entry, error) {
 		written = append(written, e)
 	}
 	return written, nil
+}
+
+// ownName refuses what was opened by a name it does not have: a Windows short
+// name such as GIT~1 opens something else, which could be a repository folder.
+func ownName(full string, info os.FileInfo) error {
+	base := filepath.Base(full)
+	if runtime.GOOS != "windows" || !strings.Contains(base, "~") {
+		return nil
+	}
+	real, err := nameOnDisk(filepath.Dir(full), base, info)
+	if err == nil && !strings.EqualFold(real, base) {
+		err = fmt.Errorf("%s is another name for %s, so it is left alone", full, real)
+	}
+	return err
+}
+
+// shortFirst orders names that could be short names before all others.
+func shortFirst(a, b string) int {
+	rank := func(name string) int {
+		if len(name) <= len("12345678.123") && strings.Contains(name, "~") {
+			return 0
+		}
+		return 1
+	}
+	return cmp.Or(cmp.Compare(rank(a), rank(b)), strings.Compare(a, b))
 }
 
 // writeFile puts one committed file in place, whole or not at all.
@@ -342,10 +326,15 @@ func writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) 
 	if err := errors.Join(err, f.Close()); err != nil {
 		return nil, err
 	}
-	// Windows will not replace a read-only file.
-	if info, err := os.Lstat(target); runtime.GOOS == "windows" && err == nil && info.Mode().IsRegular() && info.Mode()&0o200 == 0 {
-		if err := os.Chmod(target, 0o666); err != nil {
+	if info, err := os.Lstat(target); err == nil {
+		if err := ownName(target, info); err != nil {
 			return nil, err
+		}
+		// Windows will not replace a read-only file.
+		if runtime.GOOS == "windows" && info.Mode().IsRegular() && info.Mode()&0o200 == 0 {
+			if err := os.Chmod(target, 0o666); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := repo.Rename(tmp, target); err != nil {
