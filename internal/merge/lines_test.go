@@ -102,3 +102,38 @@ func TestLinesOfRandomEditsMatchesGit(t *testing.T) {
 		}
 	}
 }
+
+// Repeated lines leave many ways to see a change. Git's way must be picked, or
+// a merge comes out clean where Git conflicts, or the other way round.
+func TestLinesOfRepeatedLinesMatchesGit(t *testing.T) {
+	e := testutil.New(t)
+	check(e, "reviewed", "a\nb\na\n", "a\na\nb\na\n", "b\nb\na\nb\n")
+	r := rand.New(rand.NewPCG(21, 22))
+	for i := range 60 {
+		kinds := 2 + r.IntN(5)
+		line := func() string { return strconv.Itoa(r.IntN(kinds)) + "\n" }
+		var base []string
+		for range r.IntN(14) {
+			base = append(base, line())
+		}
+		edit := func() string {
+			var out []string
+			for _, l := range base {
+				switch r.IntN(8) {
+				case 0: // removed
+				case 1:
+					out = append(out, line())
+				case 2:
+					out = append(out, l, line())
+				default:
+					out = append(out, l)
+				}
+			}
+			return strings.Join(out, "")
+		}
+		check(e, strconv.Itoa(i), strings.Join(base, ""), edit(), edit())
+		if t.Failed() {
+			return
+		}
+	}
+}

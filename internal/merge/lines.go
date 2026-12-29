@@ -2,6 +2,7 @@ package merge
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/diff"
@@ -73,7 +74,9 @@ func Lines(base, ours, theirs []byte, labels Labels) (merged []byte, conflicted 
 		out.WriteString(strings.Join(old[done:start], ""))
 		mine, others := version(start, end, a[:i]), version(start, end, b[:j])
 		switch {
-		case j == 0 || mine == others:
+		// Both sides making the very same changes is no conflict. Different
+		// changes that happen to read alike still are one, as in Git.
+		case j == 0 || slices.EqualFunc(a[:i], b[:j], change.equal):
 			out.WriteString(mine)
 		case i == 0:
 			out.WriteString(others)
@@ -94,6 +97,10 @@ func Lines(base, ours, theirs []byte, labels Labels) (merged []byte, conflicted 
 type change struct {
 	from, to int
 	lines    []string
+}
+
+func (c change) equal(d change) bool {
+	return c.from == d.from && c.to == d.to && slices.Equal(c.lines, d.lines)
 }
 
 func changes(compared []diff.Line) []change {
