@@ -395,3 +395,40 @@ func TestCheckoutDoesNotNeedTheIgnoreFile(t *testing.T) {
 	e.WriteFile(".groveignore", []byte{0xff, 0xfe, 0})
 	e.MustRunGrove("checkout", "other")
 }
+
+func TestCheckoutStoresTheBranchsOwnSpelling(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	e := twoBranches(t)
+	e.MustRunGrove("checkout", "OTHER")
+	if got := string(e.ReadFile(".grove/HEAD")); got != "ref: refs/heads/other\n" {
+		t.Fatalf("HEAD = %q", got)
+	}
+}
+
+func TestCheckoutTargets(t *testing.T) {
+	e := twoBranches(t)
+	other := output(e, "rev-parse", "other")
+	tree := strings.Fields(output(e, "cat-file", "-p", "HEAD"))[1]
+	blob := output(e, "hash-object", "same")
+	for _, id := range []string{tree, blob, strings.Repeat("0", 40)} {
+		if res := e.RunGrove("checkout", id); res.ExitCode == 0 {
+			t.Errorf("switched to %s", id)
+		}
+	}
+	// A branch named like an ID is still a branch to checkout.
+	e.MustRunGrove("branch", other)
+	e.MustRunGrove("checkout", other)
+	if got := string(e.ReadFile(".grove/HEAD")); got != "ref: refs/heads/"+other+"\n" {
+		t.Fatalf("HEAD = %q", got)
+	}
+}
+
+func TestCheckoutUndoesAHalfDoneSwitchFromADetachedHead(t *testing.T) {
+	e, main, _ := halfDone(t)
+	e.WriteFile(".grove/HEAD", []byte(main+"\n"))
+	e.WriteFile(".grove/refs/heads/third", []byte(main+"\n"))
+	if res := e.RunGrove("checkout", "third"); res.ExitCode != 0 {
+		t.Fatalf("third is where HEAD is, so it undoes: %s", res.Stderr)
+	}
+	matches(t, e, "")
+}

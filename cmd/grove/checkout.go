@@ -124,6 +124,16 @@ func findTarget(r *repo.Repo, name string) (refs.Head, error) {
 			return refs.Head{}, err
 		}
 		if id != "" {
+			// The disk may have opened it under another letter case. HEAD takes
+			// the branch's own spelling.
+			names, err := refs.ListBranches(r)
+			if err != nil {
+				return refs.Head{}, err
+			}
+			i := slices.IndexFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
+			if i >= 0 && !slices.Contains(names, name) {
+				name = names[i]
+			}
 			return refs.Head{Branch: name, ID: id}, nil
 		}
 	}
