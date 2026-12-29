@@ -1,0 +1,205 @@
+// Package diff works out how one version of a file became another, line by
+// line.
+package diff
+
+import "strings"
+
+// Line is one line of a comparison: ' ' for kept, '-' for removed or '+' for
+// added. Text keeps its newline, so that a missing one shows.
+type Line struct {
+	Op   byte
+	Text string
+}
+
+// Lines compares two files and returns the lines of both in order, with the
+// removed lines of a change before the added ones.
+func Lines(old, new []byte) []Line {
+	a, b := split(old), split(new)
+	// Lines are numbered, equal ones alike, so that comparing them is cheap.
+	numbers := make(map[string]int, len(a))
+	number := func(lines []string) []int {
+		out := make([]int, len(lines))
+		for i, line := range lines {
+			n, ok := numbers[line]
+			if !ok {
+				n = len(numbers)
+				numbers[line] = n
+			}
+			out[i] = n
+		}
+		return out
+	}
+	x, y := number(a), number(b)
+	gone, came := changes(x, y)
+
+	out := make([]Line, 0, max(len(a), len(b)))
+	for i, j := 0, 0; i < len(a) || j < len(b); {
+		switch {
+		case i < len(a) && gone[i]:
+			out = append(out, Line{'-', a[i]})
+			i++
+		case j < len(b) && came[j]:
+			out = append(out, Line{'+', b[j]})
+			j++
+		default:
+			out = append(out, Line{' ', a[i]})
+			i, j = i+1, j+1
+		}
+	}
+	return out
+}
+
+// split cuts data after each newline.
+func split(data []byte) []string {
+	lines := strings.SplitAfter(string(data), "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// changes marks the lines of x that were removed and those of y that were
+// added. The rest pair up in order.
+func changes(x, y []int) (gone, came []bool) {
+	gone, came = make([]bool, len(x)), make([]bool, len(y))
+	// A line the other file does not have is changed, whatever else is. Leaving
+	// those out makes files with little in common quick.
+	only := func(lines, other []int, changed []bool) (kept, at []int) {
+		has := make(map[int]bool, len(other))
+		for _, n := range other {
+			has[n] = true
+		}
+		for i, n := range lines {
+			if has[n] {
+				kept, at = append(kept, n), append(at, i)
+			} else {
+				changed[i] = true
+			}
+		}
+		return kept, at
+	}
+	a, atA := only(x, y, gone)
+	b, atB := only(y, x, came)
+
+	m := myers{gone: make([]bool, len(a)), came: make([]bool, len(b))}
+	size := len(a) + len(b) + 4
+	m.forward, m.backward = make([]int, size), make([]int, size)
+	m.mark(a, b, 0, 0)
+	for i, changed := range m.gone {
+		gone[atA[i]] = changed
+	}
+	for j, changed := range m.came {
+		came[atB[j]] = changed
+	}
+	slideDown(x, gone)
+	slideDown(y, came)
+	return gone, came
+}
+
+// myers is Myers' comparison in linear space: find a run of equal lines in the
+// middle of a shortest way from one file to the other, then do the same before
+// and after it.
+type myers struct {
+	gone, came        []bool
+	forward, backward []int // furthest line reached on each diagonal
+}
+
+// mark compares a with b, which start at i and j in the whole.
+func (m *myers) mark(a, b []int, i, j int) {
+	for len(a) > 0 && len(b) > 0 && a[0] == b[0] {
+		a, b, i, j = a[1:], b[1:], i+1, j+1
+	}
+	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] {
+		a, b = a[:len(a)-1], b[:len(b)-1]
+	}
+	if len(a) == 0 || len(b) == 0 {
+		for k := range a {
+			m.gone[i+k] = true
+		}
+		for k := range b {
+			m.came[j+k] = true
+		}
+		return
+	}
+	x, y, u, v := m.middle(a, b)
+	m.mark(a[:x], b[:y], i, j)
+	m.mark(a[u:], b[v:], i+u, j+v)
+}
+
+// middle searches from both ends at once until the two meet, and returns the
+// equal run they meet on: a[x:u] is b[y:v].
+//
+// shortcut: the time grows with the file size times the number of changed
+// lines, so two large files in quite different orders are slow; Git caps the
+// search there, which is worth copying if that ever matters.
+func (m *myers) middle(a, b []int) (x, y, u, v int) {
+	n, k := len(a), len(b)
+	delta := n - k
+	limit := (n + k + 1) / 2
+	mid := limit + 1 // where diagonal 0 sits
+	forward, backward := m.forward, m.backward
+	forward[mid+1], backward[mid+1] = 0, 0
+	// furthest extends the search by one change on diagonal d, then along the
+	// equal lines that follow. It counts from the start, or from the end.
+	furthest := func(reached []int, d, changes int, fromEnd bool) (x0, y0, x, y int) {
+		if d == -changes || (d != changes && reached[mid+d-1] < reached[mid+d+1]) {
+			x = reached[mid+d+1]
+		} else {
+			x = reached[mid+d-1] + 1
+		}
+		y = x - d
+		x0, y0 = x, y
+		for x < n && y < k {
+			i, j := x, y
+			if fromEnd {
+				i, j = n-1-x, k-1-y
+			}
+			if a[i] != b[j] {
+				break
+			}
+			x, y = x+1, y+1
+		}
+		reached[mid+d] = x
+		return x0, y0, x, y
+	}
+	for changes := 0; changes <= limit; changes++ {
+		for d := -changes; d <= changes; d += 2 {
+			x0, y0, x, y := furthest(forward, d, changes, false)
+			other := delta - d // the same diagonal, counted from the end
+			if delta%2 != 0 && other > -changes && other < changes && x <= n && y <= k && x+backward[mid+other] >= n {
+				return x0, y0, x, y
+			}
+		}
+		for d := -changes; d <= changes; d += 2 {
+			x0, y0, x, y := furthest(backward, d, changes, true)
+			other := delta - d
+			if delta%2 == 0 && other >= -changes && other <= changes && x <= n && y <= k && x+forward[mid+other] >= n {
+				return n - x, k - y, n - x0, k - y0
+			}
+		}
+	}
+	panic("diff: the two searches never met")
+}
+
+// slideDown moves each run of changed lines as far down as it can go without
+// changing what it says, as Git does: of two equal lines, the later one is the
+// one that changed.
+func slideDown(lines []int, changed []bool) {
+	for start := 0; start < len(lines); start++ {
+		if !changed[start] {
+			continue
+		}
+		end := start
+		for end < len(lines) && changed[end] {
+			end++
+		}
+		for end < len(lines) && lines[start] == lines[end] {
+			changed[start], changed[end] = false, true
+			start, end = start+1, end+1
+			for end < len(lines) && changed[end] {
+				end++
+			}
+		}
+		start = end
+	}
+}
