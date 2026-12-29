@@ -42,10 +42,8 @@ func runDiff(c *cli, args []string) error {
 	default:
 		err = diffFolder(out, c.stderr, r)
 	}
-	if err != nil {
-		return err
-	}
-	return out.Flush()
+	// Flushed even on failure, so that what is printed ends between two files.
+	return errors.Join(err, out.Flush())
 }
 
 // diffFolder shows what changed in the folder since it was staged.
@@ -68,7 +66,7 @@ func diffFolder(out, warn io.Writer, r *repo.Repo) error {
 		switch change.Unstaged {
 		case 'T':
 			// Grove cannot store a link, so there is no new version to show.
-			fmt.Fprintf(warn, "warning: %s is no longer a regular file; not shown\n", change.Path)
+			// Compare has warned about it.
 			continue
 		case 'M':
 			if now, err = fileSide(r, listed[change.Path]); err != nil {

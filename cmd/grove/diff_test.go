@@ -80,7 +80,7 @@ func TestDiffOfACleanFolderAndMistakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkFolder(t, t.TempDir(), filepath.Join(e.Dir, "a"))
-	if res := e.MustRunGrove("diff"); res.Stdout != "" || !strings.Contains(res.Stderr, "a is no longer a regular file") {
+	if res := e.MustRunGrove("diff"); res.Stdout != "" || strings.Count(res.Stderr, "warning:") != 1 {
 		t.Errorf("link: stdout=%q stderr=%q", res.Stdout, res.Stderr)
 	}
 	for _, args := range [][]string{{"diff", "x"}, {"diff", "--nope"}, {"diff", "--staged", "x"}, {"diff", "HEAD", "--staged"}, {"diff", "nope", "HEAD"}} {
@@ -138,5 +138,29 @@ func TestDiffBetweenCommitsMatchesGit(t *testing.T) {
 		if res := p.grove.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
 			t.Errorf("grove %q: exit=%d stdout=%q", args, res.ExitCode, res.Stdout)
 		}
+	}
+}
+
+// A blob that cannot be read stops the diff between two files, not inside one.
+func TestDiffWithADamagedObject(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("a", []byte("a\n"))
+	e.WriteFile("b", []byte("b\n"))
+	e.MustRunGrove("add", ".")
+	e.WriteFile("a", []byte("changed a\n"))
+	e.WriteFile("b", []byte("changed b\n"))
+	id := output(e, "hash-object", "b")
+	e.MustRunGrove("add", "b")
+	object := filepath.Join(e.Dir, ".grove", "objects", id[:2], id[2:])
+	if err := os.Chmod(object, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(object, []byte("damaged"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.WriteFile("b", []byte("changed again\n"))
+	res := e.RunGrove("diff")
+	if res.ExitCode == 0 || !strings.HasSuffix(res.Stdout, "-a\n+changed a\n") {
+		t.Errorf("exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
 	}
 }
