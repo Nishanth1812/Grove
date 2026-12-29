@@ -6,7 +6,7 @@
 
 A version control system in Go, built on Git's object format. &middot; [Brand guide](assets/brand/README.md)
 
-**Status:** Active development &mdash; Phases 0&ndash;9 complete (repository init, blobs, trees, commits, branches, the staging area, status, switching branches, and diff).
+**Status:** Active development &mdash; Phases 0&ndash;10 complete (repository init, blobs, trees, commits, branches, the staging area, status, switching branches, diff, and merge).
 
 ---
 
@@ -48,6 +48,8 @@ Implemented commands so far:
 - `grove ls-files --stage` — list what is staged, in the same layout as Git
 - `grove status [--short]` — show what is staged, changed and untracked; `--short` matches `git status --porcelain`
 - `grove diff [--staged | <commit> <commit>]` — show changed lines: not yet staged, staged, or between two commits
+- `grove merge <branch>` / `grove merge --abort` — bring another branch into this one
+- `grove merge-base <commit> <commit>` — show the newest commit two histories share
 - `grove write-tree` — turn the staging list into tree objects
 - `grove ls-tree [-r] <tree-id>` — list entries in a tree object (recursively with `-r`)
 - `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` — create a commit object pointing to a tree
@@ -81,6 +83,16 @@ Grove does not follow links inside `.grove`: a repository that holds one where a
 `grove diff` shows what changed in the folder since it was staged, `grove diff --staged` what the next commit would change, and `grove diff <commit> <commit>` what changed between two commits, each given as an ID, a branch or `HEAD`. The output is laid out as Git's, and `git apply` accepts it for text files.
 
 Unlike Git, it names no function after the `@@` signs, does not detect renames, has no colour and cannot be limited to some paths. A file that has become a link is only warned about. Where two versions of a large file differ a great deal, such as after sorting it, the search for the smallest change stops early and may show more lines than needed.
+
+### Merging
+
+`grove merge <branch>` moves your branch forward when it has nothing of its own, and otherwise combines the two sides from their common ancestor and commits the result with both as parents. A commit ID works in place of a branch name. It refuses to start while anything is uncommitted, and refuses, changing nothing, where one side has a file and the other a folder of the same name, or the two share no history.
+
+Where both sides changed the same lines, the file holds all three versions between markers, as in Git's `diff3` style, and `grove status` lists it. Fix it, `grove add` it (or `grove rm --cached` it), then `grove commit`. A binary file is not marked: yours stays in the folder.
+
+`grove merge --abort` puts the files and staging list back as your commit has them. A file you had changed while resolving is stored first, and its ID is printed so that `grove cat-file -p <id>` brings it back. A merge cut short while writing files is finished by running it again, or undone the same way.
+
+Unlike Git, renames are not detected (a file renamed on one side and edited on the other is a conflict, and the edit stays under the old name), and where there are two equally good common ancestors one is picked, with a note, rather than the two being combined.
 
 ### Switching branches
 
@@ -129,7 +141,7 @@ Commands that change files, branches or the staging list take `.grove/lock`. If 
 - [x] **Phase 7:** Working tree status (`status`, `status --short`) and `.groveignore`
 - [x] **Phase 8:** Crash-safe branch switching (`checkout`, `checkout -b`)
 - [x] **Phase 9:** Unified diff (`diff`, `diff --staged`, commit-to-commit)
-- [ ] **Phase 10:** Three-way merge, `merge-base`, `diff3` conflict markers, and `merge --abort`
+- [x] **Phase 10:** Three-way merge, `merge-base`, `diff3` conflict markers, and `merge --abort`
 
 ### Storage & beyond Git
 
