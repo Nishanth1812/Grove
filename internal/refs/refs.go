@@ -263,7 +263,7 @@ func writeRef(r *repo.Repo, path, id string) error {
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return fmt.Errorf("write ref: %w", err)
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := repo.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("write ref: %w", err)
 	}
 	return nil
