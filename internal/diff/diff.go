@@ -185,7 +185,9 @@ func (m *myers) middle(a, b []int) (x, y, u, v int) {
 				return bx, by, bx, by
 			}
 		}
-		for d := -changes; d <= changes; d += 2 {
+		// From the high diagonal down here, and from the low one up below, as
+		// Git does: of two smallest changes it then finds the one Git would.
+		for d := changes; d >= -changes; d -= 2 {
 			x0, y0, x, y := furthest(forward, d, changes, false)
 			other := delta - d // the same diagonal, counted from the end
 			if delta%2 != 0 && other > -changes && other < changes && x <= n && y <= k && x+backward[mid+other] >= n {

@@ -113,3 +113,32 @@ func TestHunksOfRandomEditsMatchGit(t *testing.T) {
 		}
 	}
 }
+
+// With repeated lines there are many smallest changes. Git's must be shown.
+func TestHunksOfRepeatedLinesMatchGit(t *testing.T) {
+	e := testutil.New(t)
+	r := rand.New(rand.NewPCG(9, 10))
+	for range 60 {
+		kinds := 2 + r.IntN(5)
+		line := func() string { return strconv.Itoa(r.IntN(kinds)) + "\n" }
+		var old, new []string
+		for range r.IntN(20) {
+			old = append(old, line())
+		}
+		for _, l := range old {
+			switch r.IntN(8) {
+			case 0: // removed
+			case 1:
+				new = append(new, line())
+			case 2:
+				new = append(new, l, line())
+			default:
+				new = append(new, l)
+			}
+		}
+		a, b := strings.Join(old, ""), strings.Join(new, "")
+		if got, want := hunks(t, a, b), gitHunks(e, a, b); got != want {
+			t.Fatalf("%q to %q:\ngrove:\n%sgit:\n%s", a, b, got, want)
+		}
+	}
+}
