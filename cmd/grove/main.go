@@ -41,7 +41,7 @@ var commands = []command{
 	{name: "status", usage: "grove status [--short]", summary: "Show the working tree status", run: runStatus},
 	{name: "checkout", usage: "grove checkout (<branch> | <commit> | -b <new-branch>)", summary: "Switch branches or create a new branch", run: runCheckout},
 	{name: "diff", usage: "grove diff [--staged | <commit> <commit>]", summary: "Show line-by-line changes", run: runDiff},
-	{name: "merge-base", summary: "Find the common ancestor of two commits"},
+	{name: "merge-base", usage: "grove merge-base <commit> <commit>", summary: "Find the common ancestor of two commits", run: runMergeBase},
 	{name: "merge", summary: "Join two development histories"},
 	{name: "undo", summary: "Reverse the last repository change"},
 	{name: "redo", summary: "Reapply the last undone change"},
