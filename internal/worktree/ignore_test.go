@@ -165,9 +165,10 @@ func TestIgnoreClassesAndLetterCase(t *testing.T) {
 			t.Errorf("%s on %q = %v, want %v", c.pattern, c.name, got, want)
 		}
 	}
+	// As in Git, a backwards range holds nothing but the character before it.
 	var warn bytes.Buffer
-	readIgnore(t, "[z-a]\n", &warn) // a range that holds nothing
-	if !strings.Contains(warn.String(), "[z-a]") {
-		t.Errorf("no warning for an empty range: %q", warn.String())
+	ig := readIgnore(t, "[z-a]\n", &warn)
+	if !ig.Ignored("z", false) || ig.Ignored("a", false) || warn.Len() != 0 {
+		t.Errorf("[z-a]: z %v, a %v, warning %q", ig.Ignored("z", false), ig.Ignored("a", false), warn.String())
 	}
 }

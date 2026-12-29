@@ -157,6 +157,7 @@ func compileSet(glob string, i int) (string, int, error) {
 		i++
 	}
 	ranged := false // the item before can start a range
+	var low byte
 	for first := true; i < len(glob); i, first = i+1, false {
 		switch c := glob[i]; {
 		case c == ']' && !first: // a ] right at the start is one of the set
@@ -165,7 +166,9 @@ func compileSet(glob string, i int) (string, int, error) {
 			if i++; glob[i] == '\\' && i+1 < len(glob) {
 				i++
 			}
-			expr += "-" + literal(glob[i:i+1])
+			if glob[i] >= low { // as in Git, a backwards range holds nothing
+				expr += "-" + literal(glob[i:i+1])
+			}
 			ranged = false
 			continue
 		case c == '[' && strings.HasPrefix(glob[i+1:], ":"):
@@ -184,7 +187,7 @@ func compileSet(glob string, i int) (string, int, error) {
 		default:
 			expr += literal(glob[i : i+1])
 		}
-		ranged = true
+		ranged, low = true, glob[i]
 	}
 	return "", 0, errors.New("[ without ]")
 }
