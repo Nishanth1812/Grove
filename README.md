@@ -84,7 +84,8 @@ Before changing anything it checks that nothing would be lost, and refuses if:
 - anything is uncommitted, staged or not. Git carries some such changes across; Grove does not. When both commits hold the same files, nothing is written and your changes stay.
 - an untracked file is where a committed one belongs, even an ignored one, which Git would overwrite.
 - a link is on the way to a file it would change.
-- the other commit holds a name Windows cannot write (on Windows), or two names that differ only in letter case (on a disk that ignores case).
+- the other commit holds a name Windows cannot write, or two that could be one file there through a short name such as `LONGFI~1` (on Windows), or two names that differ only in letter case (on a disk that ignores case).
+- a short name on the way opens a file or folder spelled otherwise (on Windows), which could be `.grove`.
 
 If a switch is cut short (a crash, a full disk, a file held open on Windows), `status` says so and the commands that change the repository wait. Run `grove checkout` with the same target to finish it, or with the branch you were on to undo it. A file you have edited in the meantime is never overwritten.
 

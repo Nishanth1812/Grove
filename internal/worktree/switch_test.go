@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Nishanth1812/grove/internal/index"
@@ -249,5 +250,70 @@ func TestSwitchApplyExecutableBit(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(top, "run")); err != nil || info.Mode()&0o100 == 0 {
 		t.Fatalf("not executable: %v %v", info.Mode(), err)
+	}
+}
+
+// Windows also opens a long name by a short one such as LONGFI~1, so two names
+// in one commit can be one file.
+func TestPlanSwitchRefusesShortNameClashes(t *testing.T) {
+	for _, c := range []struct {
+		to    []string
+		clash bool
+	}{
+		{[]string{"longfilename.txt", "longfi~1.txt"}, true},
+		{[]string{"d/LONGFI~1.TXT", "d/long file name.txt"}, true},
+		{[]string{"longfo~1", "longfoldername/a"}, true},
+		{[]string{".gitignore", "gi7eb4~1"}, true},
+		{[]string{"longfilename.txt", "longfi~1.md"}, false},
+		{[]string{"a/longfilename.txt", "b/longfi~1.txt"}, false},
+		{[]string{"photo~1.jpg", "other-long-name.jpg"}, false},
+		{[]string{"short.txt", "sho~1.txt"}, false},
+	} {
+		var entries []index.Entry
+		for _, p := range c.to {
+			entries = append(entries, entry(t, p, p))
+		}
+		slices.SortFunc(entries, func(a, b index.Entry) int { return strings.Compare(a.Path, b.Path) })
+		_, err := worktree.PlanSwitch(nil, entries, true)
+		if want := c.clash && runtime.GOOS == "windows"; (err != nil) != want {
+			t.Errorf("%q: %v, refused should be %v", c.to, err, want)
+		}
+	}
+}
+
+// A short name for something already there, which could be .grove itself, must
+// not be written through.
+func TestSwitchCheckRefusesAShortNameOfSomethingElse(t *testing.T) {
+	top, objects := t.TempDir(), t.TempDir()
+	writeData(t, filepath.Join(top, "longfoldername", "keep"), "k")
+	if _, err := os.Lstat(filepath.Join(top, "LONGFO~1")); err != nil {
+		t.Skip("this disk makes no short names")
+	}
+	s, err := worktree.PlanSwitch(nil, []index.Entry{stored(t, objects, "LONGFO~1/x", "x")}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(top, objects, nil, false); err == nil {
+		t.Fatal("would write into a folder of another name")
+	}
+}
+
+func TestSwitchApplyReplacesAReadOnlyFile(t *testing.T) {
+	top, objects := t.TempDir(), t.TempDir()
+	from := []index.Entry{stored(t, objects, "a", "old")}
+	to := []index.Entry{stored(t, objects, "a", "new")}
+	writeData(t, filepath.Join(top, "a"), "old")
+	if err := os.Chmod(filepath.Join(top, "a"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	s, err := worktree.PlanSwitch(from, to, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(top, objects, filepath.Join(t.TempDir(), "tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if got := folder(t, top); got["a"] != "new" {
+		t.Fatalf("folder holds %q", got)
 	}
 }

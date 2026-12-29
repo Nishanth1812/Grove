@@ -31,6 +31,11 @@ func PlanSwitch(from, to []index.Entry, foldCase bool) (Switch, error) {
 			return Switch{}, err
 		}
 	}
+	if runtime.GOOS == "windows" {
+		if err := shortNameClash(to); err != nil {
+			return Switch{}, err
+		}
+	}
 	old, kept := byPath(from), byPath(to)
 	var s Switch
 	for _, e := range to {
@@ -64,6 +69,42 @@ func caseClash(entries []index.Entry) error {
 				return fmt.Errorf("%q and %q differ only in letter case, which this disk ignores", other, name)
 			}
 			seen[strings.ToLower(name)] = name
+		}
+	}
+	return nil
+}
+
+// shortNameClash reports two names in one folder that could be one file on
+// Windows, which also opens a long name by a short one such as LONGFI~1.TXT. A
+// short name is made from the first two characters and the extension, so only
+// those are compared.
+func shortNameClash(entries []index.Entry) error {
+	long := map[string]string{} // folder, start and extension to a name
+	var short [][2]string       // the same key, and the short-looking name
+	for _, e := range entries {
+		dir := ""
+		for _, part := range strings.Split(e.Path, "/") {
+			name := strings.ToLower(part)
+			base, ext := name, ""
+			if i := strings.LastIndexByte(name, '.'); i > 0 {
+				base, ext = name[:i], name[i+1:]
+			}
+			i := strings.LastIndexByte(base, '~')
+			isShort := i > 0 && len(base) <= 8 && len(ext) <= 3 && i < len(base)-1 && strings.Trim(base[i+1:], "0123456789") == ""
+			// What Windows leaves out of a short name, or writes differently.
+			start := strings.NewReplacer(" ", "", ".", "", "+", "_", ",", "_", ";", "_", "=", "_", "[", "_", "]", "_").Replace(base)
+			key := dir + "/" + start[:min(2, len(start))] + "." + ext[:min(3, len(ext))]
+			if isShort {
+				short = append(short, [2]string{key, dir + part})
+			} else if len(base) > 8 || len(ext) > 3 || start != base { // else it has no other name
+				long[key] = dir + part
+			}
+			dir += part + "/"
+		}
+	}
+	for _, s := range short {
+		if other, ok := long[s[0]]; ok {
+			return fmt.Errorf("%q and %q could be one file on Windows", other, s[1])
 		}
 	}
 	return nil
@@ -117,6 +158,19 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 				return nil
 			case err != nil:
 				return err
+			}
+			// A short name such as GIT~1 opens something spelled otherwise,
+			// which could be a repository folder.
+			if base := filepath.Base(full); runtime.GOOS == "windows" && strings.Contains(base, "~") {
+				real, err := nameOnDisk(filepath.Dir(full), base, info)
+				if err != nil {
+					return err
+				}
+				if !strings.EqualFold(real, base) {
+					return fmt.Errorf("%s is another name for %s, so it is left alone", name, real)
+				}
+			}
+			switch {
 			case info.IsDir():
 				if i == len(path) && writing {
 					return onlyDeleted(top, full, deleted, key)
