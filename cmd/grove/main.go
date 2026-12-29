@@ -40,7 +40,7 @@ var commands = []command{
 	{name: "ls-files", usage: "grove ls-files --stage", summary: "Show staged files", run: runLsFiles},
 	{name: "status", usage: "grove status [--short]", summary: "Show the working tree status", run: runStatus},
 	{name: "checkout", usage: "grove checkout (<branch> | <commit> | -b <new-branch>)", summary: "Switch branches or create a new branch", run: runCheckout},
-	{name: "diff", usage: "grove diff [--staged]", summary: "Show line-by-line changes", run: runDiff},
+	{name: "diff", usage: "grove diff [--staged | <commit> <commit>]", summary: "Show line-by-line changes", run: runDiff},
 	{name: "merge-base", summary: "Find the common ancestor of two commits"},
 	{name: "merge", summary: "Join two development histories"},
 	{name: "undo", summary: "Reverse the last repository change"},

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/Nishanth1812/grove/internal/diff"
 	"github.com/Nishanth1812/grove/internal/index"
@@ -19,12 +20,13 @@ import (
 	"github.com/Nishanth1812/grove/internal/worktree"
 )
 
-const diffUsage = "usage: grove diff [--staged]"
+const diffUsage = "usage: grove diff [--staged | <commit> <commit>]"
 
 // runDiff only reads, so it takes no lock.
 func runDiff(c *cli, args []string) error {
 	staged := len(args) == 1 && args[0] == "--staged"
-	if len(args) != 0 && !staged {
+	between := len(args) == 2 && !strings.HasPrefix(args[0], "-") && !strings.HasPrefix(args[1], "-")
+	if len(args) != 0 && !staged && !between {
 		return errors.New(diffUsage)
 	}
 	r, err := repo.Open(c.cwd)
@@ -32,9 +34,12 @@ func runDiff(c *cli, args []string) error {
 		return err
 	}
 	out := bufio.NewWriter(c.stdout)
-	if staged {
+	switch {
+	case staged:
 		err = diffStaged(out, r)
-	} else {
+	case between:
+		err = diffCommits(out, r, args[0], args[1])
+	default:
 		err = diffFolder(out, c.stderr, r)
 	}
 	if err != nil {
@@ -96,6 +101,22 @@ func diffStaged(out io.Writer, r *repo.Repo) error {
 		return err
 	}
 	return diffLists(out, r, committed, staged)
+}
+
+// diffCommits shows what changed from one commit to another, each named by
+// HEAD, a branch or an ID.
+func diffCommits(out io.Writer, r *repo.Repo, from, to string) error {
+	var lists [2][]index.Entry
+	for i, rev := range []string{from, to} {
+		id, err := refs.Resolve(r, rev)
+		if err != nil {
+			return err
+		}
+		if lists[i], err = commitFiles(r, id); err != nil {
+			return err
+		}
+	}
+	return diffLists(out, r, lists[0], lists[1])
 }
 
 // diffLists shows how one list of stored files became another.

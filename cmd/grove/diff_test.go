@@ -83,7 +83,7 @@ func TestDiffOfACleanFolderAndMistakes(t *testing.T) {
 	if res := e.MustRunGrove("diff"); res.Stdout != "" || !strings.Contains(res.Stderr, "a is no longer a regular file") {
 		t.Errorf("link: stdout=%q stderr=%q", res.Stdout, res.Stderr)
 	}
-	for _, args := range [][]string{{"diff", "x"}, {"diff", "--nope"}} {
+	for _, args := range [][]string{{"diff", "x"}, {"diff", "--nope"}, {"diff", "--staged", "x"}, {"diff", "HEAD", "--staged"}, {"diff", "nope", "HEAD"}} {
 		if res := e.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
 			t.Errorf("grove %q: exit=%d stdout=%q", args, res.ExitCode, res.Stdout)
 		}
@@ -110,5 +110,33 @@ func TestDiffStagedBeforeTheFirstCommit(t *testing.T) {
 	p.add(".")
 	if p.sameDiff("--staged") == "" {
 		t.Fatal("nothing shown")
+	}
+}
+
+func TestDiffBetweenCommitsMatchesGit(t *testing.T) {
+	p := changedProject(t)
+	first := output(p.grove, "rev-parse", "HEAD")
+	p.add(".")
+	p.commit("two")
+	second := output(p.grove, "rev-parse", "HEAD")
+	p.write("edit", "not committed, so not shown\n")
+
+	got := p.sameDiff(first, second)
+	if !strings.Contains(got, "a/edit") || strings.Contains(got, "not committed") {
+		t.Fatalf("between the commits:\n%s", got)
+	}
+	p.sameDiff(second, first)
+	p.sameDiff(first[:7], "HEAD")
+	p.sameDiff("HEAD", "HEAD")
+	p.grove.MustRunGrove("branch", "b")
+	p.git.MustRunGit("branch", "b")
+	p.sameDiff("b", first)
+
+	// Only commits can be compared.
+	blob := output(p.grove, "hash-object", "edit")
+	for _, args := range [][]string{{"diff", first, blob}, {"diff", strings.Repeat("0", 40), first}} {
+		if res := p.grove.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
+			t.Errorf("grove %q: exit=%d stdout=%q", args, res.ExitCode, res.Stdout)
+		}
 	}
 }
