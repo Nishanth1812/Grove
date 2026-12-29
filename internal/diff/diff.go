@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -135,9 +136,9 @@ func (m *myers) mark(a, b []int, i, j int) {
 // middle searches from both ends at once until the two meet, and returns the
 // equal run they meet on: a[x:u] is b[y:v].
 //
-// shortcut: the time grows with the file size times the number of changed
-// lines, so two large files in quite different orders are slow; Git caps the
-// search there, which is worth copying if that ever matters.
+// A search that goes on too long, as between two large files in different
+// orders, stops at the furthest it has reached, as Git's does. The result is
+// then still right but may show more lines than it must.
 func (m *myers) middle(a, b []int) (x, y, u, v int) {
 	n, k := len(a), len(b)
 	delta := n - k
@@ -145,6 +146,7 @@ func (m *myers) middle(a, b []int) (x, y, u, v int) {
 	mid := limit + 1 // where diagonal 0 sits
 	forward, backward := m.forward, m.backward
 	forward[mid+1], backward[mid+1] = 0, 0
+	tooFar := max(256, int(math.Sqrt(float64(n+k))))
 	// furthest extends the search by one change on diagonal d, then along the
 	// equal lines that follow. It counts from the start, or from the end.
 	furthest := func(reached []int, d, changes int, fromEnd bool) (x0, y0, x, y int) {
@@ -169,6 +171,19 @@ func (m *myers) middle(a, b []int) (x, y, u, v int) {
 		return x0, y0, x, y
 	}
 	for changes := 0; changes <= limit; changes++ {
+		if changes == tooFar {
+			// Split where the search from the start got furthest.
+			bx, by := 0, 0
+			for d := 1 - changes; d < changes; d += 2 {
+				px := forward[mid+d]
+				if py := px - d; px <= n && py >= 0 && py <= k && px+py > bx+by && px+py < n+k {
+					bx, by = px, py
+				}
+			}
+			if bx+by > 0 {
+				return bx, by, bx, by
+			}
+		}
 		for d := -changes; d <= changes; d += 2 {
 			x0, y0, x, y := furthest(forward, d, changes, false)
 			other := delta - d // the same diagonal, counted from the end

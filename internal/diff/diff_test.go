@@ -2,6 +2,7 @@ package diff_test
 
 import (
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -87,6 +88,31 @@ func TestLinesKeepsAsMuchAsPossible(t *testing.T) {
 		}
 		if want := longest(a, b); kept != want {
 			t.Fatalf("%q to %q keeps %d lines, could keep %d", old, new, kept, want)
+		}
+	}
+}
+
+// Files that differ a great deal are not searched for the smallest change, which
+// can take minutes. What is shown must still rebuild both.
+func TestLinesStopsSearchingWhenFilesDifferGreatly(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 8))
+	for _, words := range []int{2, 40, 4000} {
+		file := func() []string {
+			lines := make([]string, 3000)
+			for i := range lines {
+				lines[i] = strconv.Itoa(r.IntN(words)) + "\n"
+			}
+			return lines
+		}
+		a, b := file(), file()
+		old, new := strings.Join(a, ""), strings.Join(b, "")
+		gotOld, gotNew, kept := sides(diff.Lines([]byte(old), []byte(new)))
+		if gotOld != old || gotNew != new {
+			t.Fatalf("%d words: the files were not rebuilt", words)
+		}
+		// Keeping as much as possible would mean the search went all the way.
+		if best := longest(a, b); words > 2 && kept >= best {
+			t.Errorf("%d words: kept %d of a possible %d, so the search never stopped", words, kept, best)
 		}
 	}
 }

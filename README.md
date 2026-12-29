@@ -80,7 +80,7 @@ Grove does not follow links inside `.grove`: a repository that holds one where a
 
 `grove diff` shows what changed in the folder since it was staged, `grove diff --staged` what the next commit would change, and `grove diff <commit> <commit>` what changed between two commits, each given as an ID, a branch or `HEAD`. The output is laid out as Git's, and `git apply` accepts it for text files.
 
-Unlike Git, it names no function after the `@@` signs, does not detect renames, has no colour and cannot be limited to some paths. A file that has become a link is only warned about. Two large files with most of their lines in a different order take noticeably longer to compare.
+Unlike Git, it names no function after the `@@` signs, does not detect renames, has no colour and cannot be limited to some paths. A file that has become a link is only warned about. Where two versions of a large file differ a great deal, such as after sorting it, the search for the smallest change stops early and may show more lines than needed.
 
 ### Switching branches
 
