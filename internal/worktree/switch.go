@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/object"
@@ -29,25 +31,25 @@ type Switch struct {
 // PlanSwitch compares two lists of a commit's files. foldCase says that the
 // disk ignores letter case. It refuses a target that cannot be written as it is.
 func PlanSwitch(from, to []index.Entry, foldCase bool) (Switch, error) {
-	if foldCase {
-		if err := caseClash(to); err != nil {
-			return Switch{}, err
-		}
-	}
 	old, kept := byPath(from), byPath(to)
 	var s Switch
 	for _, e := range to {
 		if was, ok := old[e.Path]; ok && was.ID == e.ID && was.Mode == e.Mode {
 			continue
 		}
-		if runtime.GOOS == "windows" && !windowsCanWrite(e.Path) {
-			return Switch{}, fmt.Errorf("%q cannot be written on Windows", e.Path)
+		if !canWrite(e.Path) {
+			return Switch{}, fmt.Errorf("%q cannot be written on this system", e.Path)
 		}
 		s.Write = append(s.Write, e)
 	}
 	for _, e := range from {
 		if _, ok := kept[e.Path]; !ok {
 			s.Delete = append(s.Delete, e)
+		}
+	}
+	if foldCase {
+		if err := caseClash(to); err != nil {
+			return Switch{}, err
 		}
 	}
 	return s, nil
@@ -70,6 +72,25 @@ func caseClash(entries []index.Entry) error {
 		}
 	}
 	return nil
+}
+
+// canWrite reports whether this system creates exactly this path. Refusing
+// here beats failing halfway through a switch.
+func canWrite(path string) bool {
+	// Windows and macOS hold names as text.
+	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && !utf8.ValidString(path) {
+		return false
+	}
+	for _, part := range strings.Split(path, "/") {
+		length := len(part)
+		if runtime.GOOS == "windows" {
+			length = len(utf16.Encode([]rune(part)))
+		}
+		if length > 255 {
+			return false
+		}
+	}
+	return runtime.GOOS != "windows" || windowsCanWrite(path)
 }
 
 // windowsCanWrite reports whether Windows would create exactly this path. It

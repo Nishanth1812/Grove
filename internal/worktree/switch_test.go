@@ -392,3 +392,60 @@ func mkdir(t *testing.T, top, name string) string {
 	}
 	return dir
 }
+
+// A switch from a short name to the long one it now stands for, or back, can be
+// cut short after the files are in place. It must still finish or undo.
+func TestSwitchBetweenAShortNameAndItsLongOne(t *testing.T) {
+	for short, long := range map[string]string{"longfi~1.txt": "longfilename.txt", "longfo~1/x": "longfoldername/x"} {
+		top, objects := t.TempDir(), t.TempDir()
+		tmp := filepath.Join(t.TempDir(), "tmp")
+		a := []index.Entry{stored(t, objects, short, "short")}
+		b := []index.Entry{stored(t, objects, long, "long")}
+		known := slices.Concat(a, b)
+		do := func(what string, from, to []index.Entry) {
+			t.Helper()
+			s, err := worktree.PlanSwitch(from, to, true)
+			if err == nil {
+				err = s.Check(top, objects, known, true)
+			}
+			if err == nil {
+				_, err = s.Apply(top, objects, tmp)
+			}
+			if err != nil {
+				t.Fatalf("%s, %s: %v", short, what, err)
+			}
+			want := map[string]string{to[0].Path: "short"}
+			if to[0].Path == long {
+				want = map[string]string{long: "long"}
+			}
+			if got := folder(t, top); !maps.Equal(got, want) {
+				t.Fatalf("%s, %s: folder holds %q", short, what, got)
+			}
+		}
+		writeData(t, filepath.Join(top, filepath.FromSlash(short)), "short")
+		do("to the long name", a, b)
+		do("finishing that again", a, b)
+		do("back", b, a)
+		do("finishing that again", b, a)
+		do("there once more", a, b)
+		do("undoing from there", b, a)
+	}
+}
+
+func TestPlanSwitchRefusesNamesTooLongOrNotText(t *testing.T) {
+	for _, c := range []struct {
+		path    string
+		refused bool
+	}{
+		{"new/" + strings.Repeat("x", 256), true},
+		{strings.Repeat("x", 256) + "/f", true},
+		{"new/" + strings.Repeat("x", 255), false},
+		{strings.Repeat("\u65e5", 100), runtime.GOOS != "windows"}, // 300 bytes, 100 characters
+		{"caf\xe9", runtime.GOOS == "windows" || runtime.GOOS == "darwin"},
+	} {
+		_, err := worktree.PlanSwitch(nil, []index.Entry{{Mode: object.ModeFile, ID: strings.Repeat("0", 40), Path: c.path}}, false)
+		if (err != nil) != c.refused {
+			t.Errorf("%.20q: %v, refused should be %v", c.path, err, c.refused)
+		}
+	}
+}
