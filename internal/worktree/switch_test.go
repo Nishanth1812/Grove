@@ -1,6 +1,10 @@
 package worktree_test
 
 import (
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -161,5 +165,89 @@ func TestSwitchCheckRefusesALinkedFolderAndAMissingObject(t *testing.T) {
 	}
 	if err := s.Check(top, objects, nil, false); err == nil {
 		t.Error("would start a switch it cannot finish")
+	}
+}
+
+// folder returns every file under top with its content.
+func folder(t *testing.T, top string) map[string]string {
+	t.Helper()
+	found := map[string]string{}
+	err := filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		rel, _ := filepath.Rel(top, path)
+		found[filepath.ToSlash(rel)] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func TestSwitchApply(t *testing.T) {
+	top, objects := t.TempDir(), t.TempDir()
+	tmp := filepath.Join(t.TempDir(), "tmp")
+	files := func(content map[string]string) []index.Entry {
+		var out []index.Entry
+		for _, path := range slices.Sorted(maps.Keys(content)) {
+			out = append(out, stored(t, objects, path, content[path]))
+		}
+		return out
+	}
+	one := map[string]string{"same": "s", "changed": "1", "Name": "n", "file": "f", "folder/deep/a": "a", "only/one": "o"}
+	two := map[string]string{"same": "s", "changed": "2", "name": "n", "file/inside": "i", "folder": "now a file", "new/er/b": "b"}
+	for path, data := range one {
+		writeData(t, filepath.Join(top, filepath.FromSlash(path)), data)
+	}
+	writeData(t, filepath.Join(top, "untracked"), "mine")
+
+	for _, step := range []struct{ from, to map[string]string }{{one, two}, {two, one}} {
+		s, err := worktree.PlanSwitch(files(step.from), files(step.to), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Twice, as when a run that was cut short is run again.
+		for range 2 {
+			written, err := s.Apply(top, objects, tmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range written {
+				info, err := os.Lstat(filepath.Join(top, filepath.FromSlash(e.Path)))
+				if err != nil || info.Size() != e.Size || info.ModTime().UnixNano() != e.MTime {
+					t.Errorf("%s: entry %+v does not describe the file: %v", e.Path, e, err)
+				}
+			}
+			want := maps.Clone(step.to)
+			want["untracked"] = "mine"
+			if got := folder(t, top); !maps.Equal(got, want) {
+				t.Fatalf("folder holds %q, want %q", got, want)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(top, "only")); step.to["only/one"] == "" && !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("an emptied folder is left: %v", err)
+		}
+	}
+}
+
+func TestSwitchApplyExecutableBit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot tell whether a file is executable")
+	}
+	top, objects := t.TempDir(), t.TempDir()
+	to := []index.Entry{stored(t, objects, "run", "r")}
+	to[0].Mode = object.ModeExec
+	s, err := worktree.PlanSwitch(nil, to, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(top, objects, filepath.Join(t.TempDir(), "tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(top, "run")); err != nil || info.Mode()&0o100 == 0 {
+		t.Fatalf("not executable: %v %v", info.Mode(), err)
 	}
 }

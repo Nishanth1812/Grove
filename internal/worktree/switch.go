@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/object"
+	"github.com/Nishanth1812/grove/internal/repo"
 )
 
 // Switch is what has to change in the folder to go from one commit's files to
@@ -198,4 +201,111 @@ func onlyDeleted(top, dir string, deleted map[string]bool, key func(string) stri
 		}
 		return nil
 	})
+}
+
+// Apply makes the changes, after Check has passed, and returns entries for the
+// files it wrote. tmp is a spare path on the same disk, where each file is made
+// before it moves into place. Running it again finishes a run that was cut short.
+func (s Switch) Apply(top, objectsDir, tmp string) ([]index.Entry, error) {
+	full := func(path string) string { return filepath.Join(top, filepath.FromSlash(path)) }
+	// Deletions first: they make way for a file that becomes a folder, a folder
+	// that becomes a file and a name that changes only its letter case.
+	for _, e := range s.Delete {
+		info, err := os.Lstat(full(e.Path))
+		// Gone already, or a folder now stands where the file was.
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && info.IsDir()) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Remove(full(e.Path)); err != nil {
+			return nil, err
+		}
+		for dir := path.Dir(e.Path); dir != "."; dir = path.Dir(dir) {
+			if os.Remove(full(dir)) != nil {
+				break // not empty
+			}
+		}
+	}
+
+	written := make([]index.Entry, 0, len(s.Write))
+	for _, e := range s.Write {
+		info, err := writeFile(top, objectsDir, tmp, e)
+		if err != nil {
+			return nil, fmt.Errorf("write %s: %w", e.Path, err)
+		}
+		e.Size, e.MTime = info.Size(), info.ModTime().UnixNano()
+		written = append(written, e)
+	}
+	return written, nil
+}
+
+// writeFile puts one committed file in place, whole or not at all.
+func writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) {
+	obj, err := object.Read(objectsDir, e.ID)
+	if err != nil {
+		return nil, err
+	}
+	// One folder at a time, so that nothing is made or written through a link.
+	dir := top
+	parts := strings.Split(e.Path, "/")
+	for _, part := range parts[:len(parts)-1] {
+		dir = filepath.Join(dir, part)
+		err := os.Mkdir(dir, 0o777)
+		if errors.Is(err, os.ErrExist) {
+			var info os.FileInfo
+			if info, err = os.Lstat(dir); err == nil && !info.IsDir() {
+				err = fmt.Errorf("%s is not a folder", dir)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	target := filepath.Join(dir, parts[len(parts)-1])
+	// A folder that becomes this file is empty by now, or holds empty folders.
+	if info, err := os.Lstat(target); err == nil && info.IsDir() {
+		if err := removeEmptyTree(target); err != nil {
+			return nil, err
+		}
+	}
+
+	perm := os.FileMode(0o666)
+	if e.Mode == object.ModeExec {
+		perm = 0o777
+	}
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	// Opened rather than made with CreateTemp, so the user's umask applies.
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return nil, err
+	}
+	_, err = f.Write(obj.Data)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	if err := repo.Rename(tmp, target); err != nil {
+		return nil, err
+	}
+	return os.Lstat(target)
+}
+
+// removeEmptyTree removes dir and the empty folders under it. It fails, and
+// removes no file, if one is left.
+func removeEmptyTree(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			if err := removeEmptyTree(filepath.Join(dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return os.Remove(dir)
 }
