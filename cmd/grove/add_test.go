@@ -642,9 +642,7 @@ func TestAddByNameAfterAnIgnoredListedPathChangedLetterCase(t *testing.T) {
 }
 
 func TestAddHandlesAFileAndFolderSwapThatChangesCase(t *testing.T) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		t.Skip("needs a file system that ignores case")
-	}
+	skipUnlessCaseIgnored(t)
 	for _, tc := range []struct{ name, first, second, arg, want string }{
 		{"file to folder", "foo", "Foo/bar.txt", "Foo/bar.txt", "Foo/bar.txt"},
 		{"file to folder, folder arg", "foo", "Foo/bar.txt", "Foo", "Foo/bar.txt"},
@@ -665,9 +663,7 @@ func TestAddHandlesAFileAndFolderSwapThatChangesCase(t *testing.T) {
 }
 
 func TestAddAllKeepsBothListedCaseSpellings(t *testing.T) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		t.Skip("needs a file system that ignores case")
-	}
+	skipUnlessCaseIgnored(t)
 	e := initEnv(t)
 	e.WriteFile("A.txt", []byte("x"))
 	id := output(e, "hash-object", "-w", "A.txt")
@@ -791,5 +787,16 @@ func TestAddAllIgnoresALeftoverInitFolder(t *testing.T) {
 	e.MustRunGrove("add", ".")
 	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "a" {
 		t.Fatalf("staged %q", got)
+	}
+}
+
+func skipUnlessCaseIgnored(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "PROBE")); err != nil {
+		t.Skip("needs a file system that ignores case")
 	}
 }
