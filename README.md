@@ -4,11 +4,13 @@
 
 # Grove
 
-A local version control system written in Go, using only the standard library, that stores its history in Git's object format. &middot; [Brand guide](assets/brand/README.md)
+Grove is a small version control system written in Go. It keeps the history of a folder on your own computer, much as Git does, and stores it in Git's object format.
 
-> **Early release.** The core works and is tested on Windows, Linux and macOS, but Grove is young and has no undo yet. Do not make it the only copy of work you cannot afford to lose.
+> **This is an early release.** The core works and is tested on Windows, Linux and macOS, but there is no undo yet. Don't let Grove hold the only copy of work you can't afford to lose.
 
-Grove keeps its history in a `.grove/` folder. Its blobs, trees, commits and refs are laid out exactly as Git's are, and the tests compare them with real Git. It is a learning-driven project: the aim is Git's core, then safer everyday behaviour on top.
+Your history lives in a `.grove/` folder. Blobs, trees, commits and refs are laid out exactly as Git lays them out, and the tests check that against real Git. I'm building Grove to learn: first Git's core, then safer everyday behaviour on top of it.
+
+[How to use it](USAGE.md) &middot; [Using it from scripts and agents](USAGE.md#scripts-and-agents) &middot; [Brand guide](assets/brand/README.md)
 
 ## Install
 
@@ -19,9 +21,9 @@ go install github.com/Nishanth1812/grove/cmd/grove@latest
 grove version
 ```
 
-The program is put in `$(go env GOPATH)/bin`, which must be on your `PATH`. There are no prebuilt downloads yet.
+This puts `grove` in `$(go env GOPATH)/bin`, so make sure that folder is on your `PATH`. There are no prebuilt downloads yet.
 
-To build from a clone instead:
+You can also build it from a clone:
 
 ```bash
 git clone https://github.com/Nishanth1812/Grove.git
@@ -31,13 +33,15 @@ go build ./cmd/grove
 
 ## Quick start
 
+Make a folder and turn it into a Grove repository:
+
 ```bash
 mkdir demo
 cd demo
 grove init
 ```
 
-Before your first commit, add your name and email to `.grove/config`. Without them, commits are recorded as `Grove User`.
+Tell Grove who you are by adding this to `.grove/config`. If you skip it, your commits are signed `Grove User`.
 
 ```
 [user]
@@ -45,37 +49,33 @@ Before your first commit, add your name and email to `.grove/config`. Without th
 	email = you@example.com
 ```
 
-Then work as you would with Git:
+Then save some work, try an idea on a branch and merge it back:
 
 ```bash
 echo "hello" > notes.txt
 grove add notes.txt
 grove commit -m "First commit"
 
-grove checkout -b idea          # a new branch
+grove checkout -b idea          # start a branch
 echo "an idea" >> notes.txt
-grove diff                      # what changed
+grove diff                      # see what changed
 grove add .
 grove commit -m "Try an idea"
 
 grove checkout main
-grove merge idea
+grove merge idea                # bring the idea back
 grove log
 ```
 
-## What Grove does not do yet
+## What Grove can't do yet
 
-- **No remotes:** no clone, push, pull or fetch. Everything is local.
-- **No undo:** there is no `reset`, `revert` or `restore`, so Grove cannot discard a change or take back a commit.
-- **No branch deletion or renaming, and no tags or stash.**
-- **It does not open Git repositories.** It reads and writes `.grove/`, not `.git/`.
-- **No renames:** a moved file shows as deleted and new, in `status`, `diff` and `merge`.
-- **No packing:** every version of a file is stored whole (compressed), so large histories take space.
-- **Links are skipped.** A listed file that has since become a link keeps the version already staged.
-
-## More
-
-[USAGE.md](USAGE.md) has every command, how merging, switching and ignoring behave, configuration, the roadmap and how to work on Grove.
+- **Work with other computers.** There is no clone, push, pull or fetch.
+- **Undo.** There is no `reset`, `revert` or `restore`, so you can't discard a change or take back a commit.
+- **Delete or rename a branch.** There are no tags or stash either.
+- **Open a Git repository.** Grove reads and writes `.grove/`, never `.git/`.
+- **Follow renames.** A moved file shows up as one deleted file and one new file, in `status`, `diff` and `merge`.
+- **Pack old history.** Every version of a file is stored whole (compressed), so large histories take up space.
+- **Track links.** Grove skips them. If a tracked file turns into a link, the version you staged earlier is kept.
 
 ## License
 

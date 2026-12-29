@@ -1,93 +1,54 @@
 # Using Grove
 
-See the [README](README.md) to install it and get started.
+The [README](README.md) covers installing Grove and a first run. This page has the rest.
+
+- [Commands](#commands)
+- [Staging and ignoring](#staging-and-ignoring)
+- [Comparing versions](#comparing-versions)
+- [Switching branches](#switching-branches)
+- [Merging](#merging)
+- [Configuration](#configuration)
+- [Safety and recovery](#safety-and-recovery)
+- [Scripts and agents](#scripts-and-agents)
+- [Roadmap](#roadmap)
+- [Working on Grove](#working-on-grove)
 
 ## Commands
 
-`grove help` lists them, and `grove help <command>` shows how one is used.
+Run Grove from anywhere inside your project. `grove help` lists the commands, and `grove help <command>` shows how to call one.
 
-| Everyday | |
+| Everyday | What it does |
 |---|---|
-| `grove init [<directory>]` | start a repository |
-| `grove status [--short]` | what is staged, changed and untracked; `--short` matches `git status --porcelain` |
-| `grove add <path>...` | stage files or folders; adding a deleted path unstages it |
-| `grove rm --cached <path>...` | unstage files, leaving them on disk |
-| `grove commit -m <message>` | commit what is staged |
-| `grove log [<rev>]` | history, newest first |
-| `grove diff [--staged \| <commit> <commit>]` | changed lines: not yet staged, staged, or between two commits |
-| `grove branch [<name>]` | list branches, or create one |
-| `grove checkout (<branch> \| <commit> \| -b <new-branch>)` | switch |
-| `grove merge <branch>` / `grove merge --abort` | bring another branch into this one |
-| `grove version` | which version this is |
+| `grove init [<directory>]` | Start a repository. |
+| `grove status [--short]` | Show what is staged, changed and untracked. |
+| `grove add <path>...` | Stage files or folders. Adding a deleted path stages the deletion. |
+| `grove rm --cached <path>...` | Stop tracking files. They stay on disk. |
+| `grove commit -m <message>` | Commit what is staged, and print the new commit's ID. |
+| `grove log [<rev>]` | Show history, newest first. |
+| `grove diff [--staged \| <commit> <commit>]` | Show changed lines. |
+| `grove branch [<name>]` | List branches, or create one. |
+| `grove checkout (<branch> \| <commit> \| -b <new-branch>)` | Switch branches. |
+| `grove merge (<branch> \| <commit> \| --abort)` | Bring another branch into this one, or give up on a merge. |
+| `grove version` | Show which version you have. |
 
-| Looking inside | |
+| Looking inside | What it does |
 |---|---|
-| `grove rev-parse <rev>` | turn `HEAD`, a branch or a short ID into a full ID |
-| `grove merge-base <commit> <commit>` | the newest commit two histories share |
-| `grove cat-file (-p \| -t \| -s) <object-id>` | an object's content, type or size |
-| `grove ls-tree [-r] <tree-id>` | the entries of a tree |
-| `grove ls-files --stage` | the staging list, laid out as Git's |
-| `grove hash-object [-w] <file>` | a file's blob ID, optionally storing it |
-| `grove write-tree` | turn the staging list into tree objects |
-| `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` | create a commit object |
+| `grove rev-parse <rev>` | Turn `HEAD`, a branch or a short ID into a full ID. |
+| `grove merge-base <commit> <commit>` | Find the newest commit two histories share. |
+| `grove cat-file (-p \| -t \| -s) <object-id>` | Show an object's content, type or size. |
+| `grove ls-tree [-r] <tree-id>` | List the entries of a tree. |
+| `grove ls-files --stage` | List what is staged, laid out as Git does. |
+| `grove hash-object [-w] <file>` | Print a file's blob ID. `-w` also stores it. |
+| `grove write-tree` | Turn the staging list into tree objects. |
+| `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` | Create a commit object by hand. |
 
-40 hex digits always mean that object, even if a branch has the same name.
+A full 40-digit ID always means that object, even if a branch has the same name.
 
-## How it behaves
+## Staging and ignoring
 
-`.git` and `.grove` folders are never added. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it. With `add` and `rm`, a path that begins with a dash goes after `--`, as in `grove add -- -notes`. `status` shows paths from the top of the project.
+Only files you have added are committed. Grove never adds `.git` or `.grove` folders. It doesn't expand wildcards itself, so `*.go` works only if your shell expands it. If a path starts with a dash, put `--` before it: `grove add -- -notes`.
 
-Writes are atomic and locked. Commands that change files, branches or the staging list take `.grove/lock`; if a command was killed and left it behind, delete the file. Grove does not follow links inside `.grove`: a repository that holds one where a file or folder should be is refused.
-
-The staging list is `.grove/grove-index`. A repository made by an earlier version has none, so Grove starts it from the current commit.
-
-### Configuration
-
-`.grove/config` uses Git's config format. Set your name and email there:
-
-```
-[user]
-	name = Your Name
-	email = you@example.com
-```
-
-`GROVE_AUTHOR_NAME`, `GROVE_AUTHOR_EMAIL`, `GROVE_AUTHOR_DATE` and the matching `GROVE_COMMITTER_*` variables override it for one command. Dates are written `<unix-seconds> <+HHMM>`, for example `1700000000 +0530`.
-
-### Comparing versions
-
-`grove diff` shows what changed in the folder since it was staged, `grove diff --staged` what the next commit would change, and `grove diff <commit> <commit>` what changed between two commits, each given as an ID, a branch or `HEAD`. The output is laid out as Git's, and `git apply` accepts it for text files.
-
-Unlike Git, it names no function after the `@@` signs, does not detect renames, has no colour and cannot be limited to some paths. A file that has become a link is only warned about. Where two versions of a large file differ a great deal, such as after sorting it, the search for the smallest change stops early and may show more lines than needed.
-
-### Merging
-
-`grove merge <branch>` moves your branch forward when it has nothing of its own, and otherwise combines the two sides from their common ancestor and commits the result with both as parents. A commit ID works in place of a branch name. It refuses to start while anything is uncommitted, and refuses, changing nothing, where one side has a file and the other a folder of the same name, or the two share no history.
-
-Where both sides changed the same lines, the file holds all three versions between markers, as in Git's `diff3` style, and `grove status` lists it. Fix it, `grove add` it (or `grove rm --cached` it), then `grove commit`. A binary file is not marked: yours stays in the folder.
-
-`grove merge --abort` puts the files and staging list back as your commit has them. A file you had changed while resolving is stored first, and its ID is printed so that `grove cat-file -p <id>` brings it back. A merge cut short while writing files is finished by running it again, or undone the same way.
-
-Where there are several equally good common ancestors, as after two branches have merged into each other, they are first merged with each other, as Git does.
-
-Unlike Git, renames are not detected: a file renamed on one side and edited on the other is a conflict, and the edit stays under the old name.
-
-### Switching branches
-
-`grove checkout` changes the files and the staging list to those of another commit. A branch name switches to that branch; a commit ID leaves `HEAD` detached on that commit. `-b` creates a branch at the current commit and switches to it without touching any file. Untracked files stay where they are.
-
-Before changing anything it checks that nothing would be lost, and refuses if:
-
-- anything is uncommitted, staged or not. Git carries some such changes across; Grove does not. When both commits hold the same files, nothing is written and your changes stay.
-- an untracked file is where a committed one belongs, even an ignored one, which Git would overwrite.
-- a link is on the way to a file it would change.
-- the other commit holds a name this system cannot write (over 255 characters, or one Windows or macOS would change), or two names that differ only in letter case (on a disk that ignores case).
-- a short name on the way opens a file or folder spelled otherwise (on Windows), which could be `.grove`.
-
-If a switch is cut short (a crash, a full disk, a file held open on Windows), `status` says so and the commands that change the repository wait. Run `grove checkout` with the same target to finish it, or with the branch you were on to undo it. A file you have edited in the meantime is never overwritten.
-
-### Ignoring files
-
-A `.groveignore` file in the project's top folder lists what Grove should not track, so that `grove add .` leaves it out:
+To keep files out of `grove add .`, list them in a `.groveignore` file in the project's top folder:
 
 ```
 # secrets and build output
@@ -96,7 +57,117 @@ A `.groveignore` file in the project's top folder lists what Grove should not tr
 build/
 ```
 
-Each line matches a file or folder name anywhere in the project; a trailing slash means folders only. `*`, `?` and sets like `[a-z]` work. Unlike Git, a line with a slash elsewhere (`/dist`, `docs/*.md`) or starting with `!` is not supported, and Grove warns that it ignores nothing. Ignoring only hides untracked files: a file that is already staged stays tracked. Save the file as UTF-8. Without one, `grove add .` stages everything, including `.env` files and secrets.
+**Without this file, `grove add .` stages everything, including `.env` files and other secrets.**
+
+- Each line matches a file or folder name anywhere in the project. A trailing slash matches folders only.
+- `*`, `?` and sets such as `[a-z]` work.
+- Unlike Git, lines with a slash in any other place (`/dist`, `docs/*.md`) or starting with `!` aren't supported. Grove warns you that such a line ignores nothing.
+- Ignoring only hides untracked files. A file you already staged stays tracked.
+- Save the file as UTF-8.
+
+## Comparing versions
+
+| Command | Shows |
+|---|---|
+| `grove diff` | Changes you haven't staged yet. |
+| `grove diff --staged` | What the next commit would change. |
+| `grove diff <commit> <commit>` | Changes between two commits, named by ID, branch or `HEAD`. |
+
+The output looks like Git's, and `git apply` accepts it for text files. Unlike Git, it doesn't name the function after the `@@` signs, detect renames, use colour or limit itself to some paths. A file that has turned into a link only gets a warning. If two versions of a large file differ a lot (after sorting it, say), Grove stops searching for the smallest change early and may show more lines than it needs to.
+
+## Switching branches
+
+`grove checkout <branch>` changes your files and the staging list to match that branch. Give it a commit ID instead and `HEAD` is left detached on that commit. `grove checkout -b <name>` creates a branch where you are and switches to it without touching any file. Untracked files stay where they are.
+
+Grove checks first that nothing would be lost. It refuses to switch if:
+
+- You have uncommitted changes, staged or not. Git carries some of these across; Grove doesn't. (If both commits hold the same files, nothing needs writing, so your changes simply stay.)
+- An untracked file is sitting where a committed file belongs, even an ignored one. Git would overwrite it.
+- A link is in the way of a file it needs to change.
+- The other commit holds a name this system can't write (longer than 255 characters, or one Windows or macOS would change), or two names that differ only in letter case on a disk that ignores case.
+- On Windows, a short name on the way opens a file or folder spelled differently, which could be `.grove`.
+
+A switch can be cut short by a crash, a full disk or, on Windows, a file another program has open. If that happens, `grove status` tells you, and other commands that change the repository wait. Run `grove checkout` with the same target to finish, or with the branch you were on to go back. A file you've edited in the meantime is never overwritten.
+
+## Merging
+
+`grove merge <branch>` brings that branch into yours. If your branch has no commits of its own, it just moves forward. Otherwise Grove combines both sides, starting from the commit they share, and records a merge commit. A commit ID works in place of a branch name.
+
+It refuses to start, and changes nothing, if you have uncommitted changes, if one side has a file where the other has a folder of the same name, or if the two share no history.
+
+### When there are conflicts
+
+If both sides changed the same lines, the file holds your version, the original and theirs between markers (Git calls this `diff3` style), and `grove status` lists it.
+
+1. Edit the file until it says what you want.
+2. Run `grove add <file>`, or `grove rm --cached <file>` to drop it.
+3. Run `grove commit`. No message is needed.
+
+A binary file gets no markers. Your version stays in the folder.
+
+### Giving up on a merge
+
+`grove merge --abort` puts your files and staging list back the way your last commit has them. If you had edited a file while resolving, Grove stores that copy first and prints its ID, and `grove cat-file -p <id>` shows it again.
+
+If a merge is cut short while writing files, run it again to finish, or abort to undo it.
+
+When two branches have merged into each other, there can be several equally good starting points. Grove merges those first, as Git does. Unlike Git, it doesn't detect renames: a file renamed on one side and edited on the other is a conflict, and the edit stays under the old name.
+
+## Configuration
+
+`.grove/config` uses Git's config format. Put your name and email there:
+
+```
+[user]
+	name = Your Name
+	email = you@example.com
+```
+
+These environment variables override it:
+
+| Variable | Sets |
+|---|---|
+| `GROVE_AUTHOR_NAME`, `GROVE_AUTHOR_EMAIL`, `GROVE_AUTHOR_DATE` | Who wrote the change, and when. |
+| `GROVE_COMMITTER_NAME`, `GROVE_COMMITTER_EMAIL`, `GROVE_COMMITTER_DATE` | Who committed it, and when. |
+
+Write dates as `<unix-seconds> <+HHMM>`, for example `1700000000 +0530`.
+
+## Safety and recovery
+
+- Grove writes a file under a temporary name and then renames it into place, so a command that crashes doesn't leave a half-written file.
+- Commands that change files, branches or the staging list first take `.grove/lock`. If a command was killed and left the lock behind, make sure no other Grove command is running, then delete it.
+- Grove doesn't follow links inside `.grove`. It refuses a repository that has one where a file or folder should be.
+- The staging list is `.grove/grove-index`. Repositories made by earlier versions don't have one, so Grove builds it from the current commit.
+
+## Scripts and agents
+
+Grove is predictable to drive from a script or an AI agent:
+
+- **It never waits for input.** No prompts, editor or pager, and no colour codes. Always pass `-m` to `commit`, except to finish a merge.
+- **Exit codes:** `0` means success. `1` means the command failed or refused, and that includes a merge that stopped on conflicts.
+- **Errors** go to stderr and start with `grove:`. Warnings go to stderr too.
+- **Read the state with `grove status --short`.** Its stdout matches `git status --porcelain` without rename detection. Notices about an unfinished merge or switch go to stderr. Paths are relative to the project's top folder, while paths you pass in are relative to the current folder.
+- **IDs:** `grove commit` prints the new commit's ID, and `grove rev-parse HEAD` prints the current one.
+- **There is no `--json` output yet.**
+
+Set the identity through the environment, so nobody has to edit the config:
+
+```bash
+export GROVE_AUTHOR_NAME="Build Bot" GROVE_AUTHOR_EMAIL="bot@example.com"
+export GROVE_COMMITTER_NAME="Build Bot" GROVE_COMMITTER_EMAIL="bot@example.com"
+```
+
+To handle a merge:
+
+1. Run `grove merge <branch>`. On exit code `1`, run `grove status --short`.
+2. Lines starting `UU` (both changed), `AA` (both added), `DU` (you deleted, they changed) or `UD` (you changed, they deleted) are conflicts. If there are none, read what the merge printed on stderr to see why it failed.
+3. Resolve each file, `grove add` or `grove rm --cached` it, then `grove commit`. To back out, run `grove merge --abort`.
+
+Before you act on someone's files:
+
+- Run `grove status --short` first, and look at it before `grove add .`.
+- Nothing in Grove can undo a commit, so commit only what you mean to keep.
+- Don't edit anything inside `.grove/` other than `config`. Don't delete `.grove/lock` while another command may be running.
 
 ## Roadmap
 
@@ -105,16 +176,16 @@ Done: repositories, objects, trees, commits and history, branches, the staging a
 Planned:
 
 - **Packing** (`gc`, optional).
-- **Universal undo:** `grove undo` and `grove redo` for every command that changes something, including `merge --abort`.
-- **Friendlier daily work:** `merge --preview`, warnings for likely secrets and very large files, and `--json` output.
+- **Undo everything:** `grove undo` and `grove redo` for every command that changes something, including `merge --abort`.
+- **Friendlier daily work:** `merge --preview`, warnings about likely secrets and very large files, and `--json` output.
 - **JSON-aware merge:** merging `.json` files key by key while keeping their formatting. This will differ from Git on purpose.
 - **Prebuilt programs** for Windows, Linux and macOS.
 
-## Development
+## Working on Grove
 
 ```bash
 go build ./cmd/grove
 go test ./...
 ```
 
-The tests need `git` installed, because they compare Grove's results with Git's. They use temporary folders and their own Git configuration. Work happens on `dev`; `main` takes pull requests.
+The tests need `git` installed, because they compare Grove's results with Git's. They use temporary folders and their own Git configuration. Work happens on `dev`, and `main` takes pull requests.
