@@ -211,3 +211,16 @@ func TestCLIBinary(t *testing.T) {
 		t.Fatalf("expected stderr to name unknown command, got %q", errRes.Stderr)
 	}
 }
+
+// initEnv is a new workspace with a Grove repository in it.
+func initEnv(t *testing.T) *testutil.Env {
+	e := testutil.New(t)
+	e.MustRunGrove("init")
+	return e
+}
+
+// output runs grove and returns what it printed, without the last newline.
+func output(e *testutil.Env, args ...string) string {
+	e.T.Helper()
+	return strings.TrimSpace(e.MustRunGrove(args...).Stdout)
+}

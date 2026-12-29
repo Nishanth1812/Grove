@@ -1,6 +1,7 @@
 package object
 
 import (
+	"bufio"
 	"bytes"
 	"compress/zlib"
 	"crypto/sha1"
@@ -87,23 +88,10 @@ func Unmarshal(raw []byte) (Object, error) {
 		return Object{}, fmt.Errorf("%w: missing null separator", ErrInvalidHeader)
 	}
 
-	header := raw[:nul]
 	body := raw[nul+1:]
-
-	typeBytes, sizeBytes, ok := bytes.Cut(header, []byte{' '})
-	if !ok {
-		return Object{}, fmt.Errorf("%w: missing space separator", ErrInvalidHeader)
-	}
-
-	objType := Type(typeBytes)
-	if !validType(objType) {
-		return Object{}, fmt.Errorf("%w: unknown type %q", ErrInvalidHeader, string(typeBytes))
-	}
-
-	sizeStr := string(sizeBytes)
-	size, err := strconv.Atoi(sizeStr)
-	if err != nil || size < 0 || strconv.Itoa(size) != sizeStr {
-		return Object{}, fmt.Errorf("%w: invalid size %q", ErrInvalidHeader, sizeStr)
+	objType, size, err := parseHeader(raw[:nul])
+	if err != nil {
+		return Object{}, err
 	}
 
 	if len(body) != size {
@@ -118,6 +106,39 @@ func Unmarshal(raw []byte) (Object, error) {
 	}, nil
 }
 
+// parseHeader reads "<type> <size>", the part before the first null byte.
+func parseHeader(header []byte) (Type, int, error) {
+	typeBytes, sizeBytes, ok := bytes.Cut(header, []byte{' '})
+	if !ok {
+		return "", 0, fmt.Errorf("%w: missing space separator", ErrInvalidHeader)
+	}
+	objType := Type(typeBytes)
+	if !validType(objType) {
+		return "", 0, fmt.Errorf("%w: unknown type %q", ErrInvalidHeader, string(typeBytes))
+	}
+	sizeStr := string(sizeBytes)
+	size, err := strconv.Atoi(sizeStr)
+	if err != nil || size < 0 || strconv.Itoa(size) != sizeStr {
+		return "", 0, fmt.Errorf("%w: invalid size %q", ErrInvalidHeader, sizeStr)
+	}
+	return objType, size, nil
+}
+
+// realDir reports an error if dir exists but is a link or not a folder.
+func realDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: %s is not a folder", ErrCorrupt, dir)
+	}
+	return nil
+}
+
 // Write compresses and atomically stores an object under objectsDir/xx/yyyy...
 // If an object with the same ID already exists, Write skips writing it again.
 func Write(objectsDir string, objType Type, data []byte) (string, error) {
@@ -128,8 +149,17 @@ func Write(objectsDir string, objType Type, data []byte) (string, error) {
 
 	subDir := filepath.Join(objectsDir, id[:2])
 	dst := filepath.Join(subDir, id[2:])
-	if _, err := os.Stat(dst); err == nil {
-		return id, nil
+	if err := realDir(subDir); err != nil {
+		return "", fmt.Errorf("store object %s: %w", id, err)
+	}
+	if info, err := os.Lstat(dst); err == nil {
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("%w: %s is not a regular file", ErrCorrupt, dst)
+		}
+		// A crash can leave an empty file; write it again instead of keeping it.
+		if info.Size() > 0 {
+			return id, nil
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("check object %s: %w", id, err)
 	}
@@ -169,7 +199,7 @@ func Write(objectsDir string, objType Type, data []byte) (string, error) {
 	}
 
 	if err := os.Rename(tmpPath, dst); err != nil {
-		if _, statErr := os.Stat(dst); statErr == nil {
+		if info, statErr := os.Lstat(dst); statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
 			return id, nil
 		}
 		return "", fmt.Errorf("store object %s: %w", id, err)
@@ -231,41 +261,114 @@ func Resolve(objectsDir, id string) (string, error) {
 	return match, nil
 }
 
+// stream is an object being decompressed, positioned after its header.
+type stream struct {
+	id    string
+	typ   Type
+	size  int
+	body  io.Reader // at most size+1 bytes, so a lying header cannot run away
+	close func()
+}
+
+func open(objectsDir, id string) (stream, error) {
+	// A full ID needs no lookup first: opening it says whether it is there.
+	fullID, err := normalizePrefix(id)
+	if err != nil {
+		return stream{}, err
+	}
+	if len(fullID) != fullIDLen {
+		if fullID, err = Resolve(objectsDir, id); err != nil {
+			return stream{}, err
+		}
+	}
+
+	// No link checks on reading: whatever is opened must still hash to fullID.
+	f, err := os.Open(filepath.Join(objectsDir, fullID[:2], fullID[2:]))
+	if errors.Is(err, os.ErrNotExist) {
+		return stream{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	if err != nil {
+		return stream{}, fmt.Errorf("open object %s: %w", fullID, err)
+	}
+	// Asking the open file is cheap; asking by name is a second lookup.
+	if info, err := f.Stat(); err != nil || info.IsDir() {
+		f.Close()
+		return stream{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	zr, err := zlib.NewReader(f)
+	if err != nil {
+		f.Close()
+		return stream{}, fmt.Errorf("%w: decompress %s: %v", ErrCorrupt, fullID, err)
+	}
+	done := func() { zr.Close(); f.Close() }
+
+	br := bufio.NewReader(zr)
+	header, err := br.ReadSlice(0)
+	if err != nil {
+		done()
+		return stream{}, fmt.Errorf("%w: %s: no header: %v", ErrCorrupt, fullID, err)
+	}
+	typ, size, err := parseHeader(header[:len(header)-1])
+	if err != nil {
+		done()
+		return stream{}, fmt.Errorf("%w: %s: %v", ErrCorrupt, fullID, err)
+	}
+	// size+1 wraps round for the largest int; no real object is that big.
+	return stream{fullID, typ, size, io.LimitReader(br, int64(size)+1), done}, nil
+}
+
+// verify compares what was read against the header and the object's name.
+func (s stream) verify(n int, sum []byte) error {
+	if n != s.size {
+		return fmt.Errorf("%w: %s: %v", ErrCorrupt, s.id, ErrSizeMismatch)
+	}
+	if got := hex.EncodeToString(sum); got != s.id {
+		return fmt.Errorf("%w: hash mismatch for %s (computed %s)", ErrCorrupt, s.id, got)
+	}
+	return nil
+}
+
 // Read loads an object by full or unique short ID, decompresses it, validates
 // its header and length, and verifies its SHA-1 fingerprint.
 func Read(objectsDir, id string) (Object, error) {
-	fullID, err := Resolve(objectsDir, id)
+	s, err := open(objectsDir, id)
 	if err != nil {
 		return Object{}, err
 	}
+	defer s.close()
 
-	path := filepath.Join(objectsDir, fullID[:2], fullID[2:])
-	f, err := os.Open(path)
+	data, err := io.ReadAll(s.body)
 	if err != nil {
-		return Object{}, fmt.Errorf("open object %s: %w", fullID, err)
+		return Object{}, fmt.Errorf("%w: read %s: %v", ErrCorrupt, s.id, err)
 	}
-	defer f.Close()
+	h := sha1.New()
+	h.Write(formatHeader(s.typ, s.size))
+	h.Write(data)
+	if err := s.verify(len(data), h.Sum(nil)); err != nil {
+		return Object{}, err
+	}
+	return Object{ID: s.id, Type: s.typ, Data: data}, nil
+}
 
-	zr, err := zlib.NewReader(f)
+// Stat verifies an object like Read, without holding its contents in memory,
+// and returns its type and size.
+func Stat(objectsDir, id string) (Type, int, error) {
+	s, err := open(objectsDir, id)
 	if err != nil {
-		return Object{}, fmt.Errorf("%w: decompress %s: %v", ErrCorrupt, fullID, err)
+		return "", 0, err
 	}
-	defer zr.Close()
+	defer s.close()
 
-	raw, err := io.ReadAll(zr)
+	h := sha1.New()
+	h.Write(formatHeader(s.typ, s.size))
+	n, err := io.Copy(h, s.body)
 	if err != nil {
-		return Object{}, fmt.Errorf("%w: read %s: %v", ErrCorrupt, fullID, err)
+		return "", 0, fmt.Errorf("%w: read %s: %v", ErrCorrupt, s.id, err)
 	}
-
-	obj, err := Unmarshal(raw)
-	if err != nil {
-		return Object{}, fmt.Errorf("%w: %s: %v", ErrCorrupt, fullID, err)
+	if err := s.verify(int(n), h.Sum(nil)); err != nil {
+		return "", 0, err
 	}
-	if obj.ID != fullID {
-		return Object{}, fmt.Errorf("%w: hash mismatch for %s (computed %s)", ErrCorrupt, fullID, obj.ID)
-	}
-
-	return obj, nil
+	return s.typ, s.size, nil
 }
 
 func normalizePrefix(id string) (string, error) {

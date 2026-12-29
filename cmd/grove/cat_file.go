@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/Nishanth1812/grove/internal/object"
+	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
 )
 
@@ -39,20 +40,31 @@ func runCatFile(c *cli, args []string) error {
 		return err
 	}
 
-	obj, err := object.Read(r.Path("objects"), fs.Arg(0))
+	objects := r.Path("objects")
+	id, err := refs.Resolve(r, fs.Arg(0))
 	if err != nil {
 		return err
 	}
-
-	switch {
-	case *pretty:
-		_, err = c.stdout.Write(obj.Data)
-		return err
-	case *showType:
-		_, err = fmt.Fprintln(c.stdout, obj.Type)
-		return err
-	default:
-		_, err = fmt.Fprintln(c.stdout, len(obj.Data))
+	// -t and -s need no contents, so do not hold them in memory.
+	if !*pretty {
+		typ, size, err := object.Stat(objects, id)
+		if err != nil {
+			return err
+		}
+		if *showType {
+			_, err = fmt.Fprintln(c.stdout, typ)
+		} else {
+			_, err = fmt.Fprintln(c.stdout, size)
+		}
 		return err
 	}
+	obj, err := object.Read(objects, id)
+	if err != nil {
+		return err
+	}
+	if obj.Type == object.TypeTree {
+		return printTree(objects, id, "", false, c.stdout)
+	}
+	_, err = c.stdout.Write(obj.Data)
+	return err
 }

@@ -149,3 +149,22 @@ func TestCatFileErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestCatFileShowsTreesAndTakesNames(t *testing.T) {
+	p := newPair(t)
+	p.write("a.txt", "hello\n")
+	p.write("d/b.txt", "b\n")
+	p.add(".")
+	p.grove.MustRunGrove("commit", "-m", "m")
+	tree := output(p.grove, "write-tree")
+	p.git.MustRunGit("write-tree")
+	if g, w := p.grove.MustRunGrove("cat-file", "-p", tree).Stdout, p.git.MustRunGit("cat-file", "-p", tree).Stdout; g != w {
+		t.Errorf("tree: %q, git %q", g, w)
+	}
+	if got := output(p.grove, "cat-file", "-t", "HEAD"); got != "commit" {
+		t.Errorf("HEAD type = %q", got)
+	}
+	if got := output(p.grove, "cat-file", "-t", "main"); got != "commit" {
+		t.Errorf("main type = %q", got)
+	}
+}
