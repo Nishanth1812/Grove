@@ -1,6 +1,9 @@
 package main
 
 import (
+	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,6 +41,7 @@ func (p pair) commitAt(second, message string) {
 }
 
 func TestMergeBaseMatchesGit(t *testing.T) {
+	t.Parallel()
 	p := both(t)
 	same := func(a, b string) {
 		t.Helper()
@@ -62,10 +66,275 @@ func TestMergeBaseMatchesGit(t *testing.T) {
 }
 
 func TestMergeBaseMistakes(t *testing.T) {
+	t.Parallel()
 	e := initEnv(t)
 	for _, args := range [][]string{{"merge-base"}, {"merge-base", "a"}, {"merge-base", "HEAD", "HEAD"}, {"merge-base", "no", "such"}} {
 		if res := e.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
 			t.Errorf("grove %q: exit=%d stdout=%q", args, res.ExitCode, res.Stdout)
 		}
 	}
+}
+
+// sides makes two branches from one commit: each file of base, then what main
+// and side each write over it. A content of "-" deletes the file.
+func sides(t *testing.T, base, main, side map[string]string) pair {
+	p := both(t)
+	p.git.MustRunGit("config", "merge.conflictStyle", "diff3")
+	write := func(files map[string]string) {
+		for path, data := range files {
+			if data == "-" {
+				p.remove(path)
+			} else {
+				p.write(path, data)
+			}
+		}
+	}
+	write(base)
+	p.commitAt("01", "base")
+	p.run("branch", "side")
+	p.run("checkout", "side")
+	write(side)
+	p.commitAt("02", "on side")
+	p.run("checkout", "main")
+	write(main)
+	if len(main) > 0 {
+		p.commitAt("03", "on main")
+	}
+	for _, env := range []*testutil.Env{p.grove, p.git} {
+		setCommitIdentity(env, "1700000009 +0530")
+	}
+	return p
+}
+
+// same checks that both projects hold the same files, staging list, status and
+// current commit.
+func (p pair) same(what string) {
+	p.grove.T.Helper()
+	t := p.grove.T
+	if got, want := snapshot(t, p.grove.Dir), snapshot(t, p.git.Dir); !maps.Equal(got, want) {
+		t.Errorf("%s: folders differ\ngrove %v\ngit   %v", what, got, want)
+	}
+	for _, args := range [][]string{{"status", "--short"}, {"rev-parse", "HEAD"}} {
+		git := args
+		if args[0] == "status" {
+			git = []string{"status", "--porcelain", "--no-renames"}
+		}
+		if got, want := p.grove.MustRunGrove(args...).Stdout, p.git.MustRunGit(git...).Stdout; got != want {
+			t.Errorf("%s: %s differs\ngrove %q\ngit   %q", what, args[0], got, want)
+		}
+	}
+}
+
+const poem = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+
+func TestMergeMatchesGit(t *testing.T) {
+	t.Parallel()
+	first := strings.Replace(poem, "one", "ONE", 1)
+	last := strings.Replace(poem, "seven", "SEVEN", 1)
+	for name, c := range map[string]struct{ base, main, side map[string]string }{
+		"fast-forward":      {map[string]string{"f": poem, "gone": "g"}, nil, map[string]string{"f": first, "gone": "-", "d/new": "n"}},
+		"different files":   {map[string]string{"a": "a", "b": "b", "gone": "g"}, map[string]string{"a": "A"}, map[string]string{"b": "B", "gone": "-", "d/new": "n"}},
+		"different lines":   {map[string]string{"f": poem}, map[string]string{"f": first}, map[string]string{"f": last}},
+		"file to folder":    {map[string]string{"x": "x", "a": "a"}, map[string]string{"a": "A"}, map[string]string{"x": "-", "x/inside": "i"}},
+		"both the same way": {map[string]string{"f": poem, "a": "a"}, map[string]string{"f": first, "a": "A"}, map[string]string{"f": first}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := sides(t, c.base, c.main, c.side)
+			p.run("merge", "side")
+			p.same("after the merge")
+			assertNoMerge(t, p.grove)
+		})
+	}
+}
+
+func assertNoMerge(t *testing.T, e *testutil.Env) {
+	t.Helper()
+	for _, name := range []string{"MERGE_HEAD", "MERGE_CONFLICTS", "CHECKOUT"} {
+		if exists(e, ".grove/"+name) {
+			t.Errorf("%s is left", name)
+		}
+	}
+	assertNoLock(t, e)
+}
+
+// conflicted is a merge that stops on every kind of conflict, with one change
+// that combines.
+func conflicted(t *testing.T) pair {
+	p := sides(t,
+		map[string]string{"same line": poem, "we delete": "d\n", "they delete": "e\n", "clean": poem, "bin": "a\x00"},
+		map[string]string{"same line": "mine\n" + poem, "we delete": "-", "they delete": "mine\n", "clean": "ONE\n" + poem, "added": "m\n", "bin": "b\x00"},
+		map[string]string{"same line": "theirs\n" + poem, "we delete": "theirs\n", "they delete": "-", "clean": poem + "eight\n", "added": "s\n", "bin": "c\x00"})
+	if res := p.grove.RunGrove("merge", "side"); res.ExitCode == 0 || !strings.Contains(res.Stdout, "CONFLICT") {
+		t.Fatalf("expected conflicts: %d %q %q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if res := p.git.RunGit("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("Git merged it cleanly")
+	}
+	return p
+}
+
+func TestMergeConflictsMatchGit(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	p.same("in conflict")
+
+	// Nothing else may start or finish while there are conflicts.
+	for _, args := range [][]string{{"commit", "-m", "no"}, {"commit"}, {"merge", "side"}, {"checkout", "side"}, {"checkout", "-b", "new"}} {
+		if res := p.grove.RunGrove(args...); res.ExitCode == 0 {
+			t.Errorf("grove %q worked during the merge", args)
+		}
+	}
+	long := output(p.grove, "status")
+	for _, want := range []string{"have conflicts", "both modified:   same line", "both added:      added", "deleted by us:   we delete", "deleted by them: they delete"} {
+		if !strings.Contains(long, want) {
+			t.Errorf("status lacks %q:\n%s", want, long)
+		}
+	}
+
+	resolved := map[string]string{"same line": "both\n" + poem, "added": "both\n", "bin": "d\x00", "we delete": "-", "they delete": "kept\n"}
+	for path, data := range resolved {
+		if data == "-" {
+			p.remove(path)
+		} else {
+			p.write(path, data)
+		}
+	}
+	p.run("add", ".")
+	if got := output(p.grove, "status"); !strings.Contains(got, "All conflicts are fixed") {
+		t.Errorf("status:\n%s", got)
+	}
+}
+
+func TestMergeCommitMatchesGit(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	for _, path := range []string{"same line", "added", "bin", "we delete", "they delete"} {
+		p.write(path, "resolved\n")
+		p.run("add", path)
+	}
+	p.grove.MustRunGrove("commit")
+	// --no-edit would add a comment listing the conflicts.
+	p.git.MustRunGit("commit", "-q", "-m", "Merge branch 'side'")
+	p.same("after the commit")
+	assertNoMerge(t, p.grove)
+	if got := output(p.grove, "cat-file", "-p", "HEAD"); strings.Count(got, "\nparent ") != 2 {
+		t.Errorf("commit:\n%s", got)
+	}
+	// A history with a merge in it has a common ancestor as Git sees it.
+	for _, pair := range [][2]string{{"main", "side"}, {"side", "main"}} {
+		if got, want := output(p.grove, "merge-base", pair[0], pair[1]), strings.TrimSpace(p.git.MustRunGit("merge-base", pair[0], pair[1]).Stdout); got != want {
+			t.Errorf("merge-base %v: got %s, git %s", pair, got, want)
+		}
+	}
+	p.run("merge", "side") // already up to date
+	p.same("merging again")
+}
+
+// A merge cut short while writing files can be finished or undone.
+func TestMergeCutShort(t *testing.T) {
+	t.Parallel()
+	cut := func(t *testing.T) pair {
+		p := conflicted(t)
+		// As if it stopped partway: one file written, one not yet, and the
+		// switch still on record.
+		theirs := output(p.grove, "rev-parse", "side")
+		p.grove.WriteFile(".grove/CHECKOUT", []byte(theirs+"\n"))
+		p.grove.WriteFile("same line", []byte("mine\n"+poem))
+		if err := os.Remove(filepath.Join(p.grove.Dir, "added")); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Run("finish", func(t *testing.T) {
+		t.Parallel()
+		p := cut(t)
+		for _, args := range [][]string{{"commit", "-m", "x"}, {"add", "."}, {"checkout", "main"}, {"merge", "main"}} {
+			if res := p.grove.RunGrove(args...); res.ExitCode == 0 {
+				t.Errorf("grove %q worked", args)
+			}
+		}
+		if got := output(p.grove, "status"); !strings.Contains(got, "cut short") {
+			t.Errorf("status:\n%s", got)
+		}
+		p.grove.RunGrove("merge", "side")
+		p.same("finished")
+	})
+	// Left behind after HEAD had moved, the records mean nothing.
+	t.Run("stale", func(t *testing.T) {
+		t.Parallel()
+		p := sides(t, map[string]string{"f": "1"}, nil, map[string]string{"f": "2"})
+		old := output(p.grove, "rev-parse", "HEAD")
+		p.run("merge", "side")
+		head := output(p.grove, "rev-parse", "HEAD")
+		p.grove.WriteFile(".grove/MERGE_HEAD", []byte(head+"\n"+old+"\nside\nm\n"))
+		p.grove.WriteFile(".grove/CHECKOUT", []byte(head+"\n"))
+		p.grove.MustRunGrove("add", ".")
+		assertNoMerge(t, p.grove)
+	})
+}
+
+func TestMergeRefuses(t *testing.T) {
+	t.Parallel()
+	refused := func(t *testing.T, p pair, name, why string) {
+		t.Helper()
+		before := snapshot(t, p.grove.Dir)
+		res := p.grove.RunGrove("merge", name)
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, why) {
+			t.Errorf("merge %s: exit=%d stderr=%q, want %q", name, res.ExitCode, res.Stderr, why)
+		}
+		if now := snapshot(t, p.grove.Dir); !maps.Equal(now, before) {
+			t.Errorf("a refused merge changed the folder: %v", now)
+		}
+		assertNoMerge(t, p.grove)
+	}
+	start := func() pair {
+		return sides(t, map[string]string{"f": "1"}, map[string]string{"m": "m"}, map[string]string{"f": "2", "new": "n"})
+	}
+	t.Run("uncommitted change", func(t *testing.T) {
+		t.Parallel()
+		p := start()
+		p.grove.WriteFile("m", []byte("edited"))
+		refused(t, p, "side", "not committed")
+	})
+	t.Run("staged change", func(t *testing.T) {
+		t.Parallel()
+		p := start()
+		p.grove.WriteFile("staged", []byte("s"))
+		p.grove.MustRunGrove("add", "staged")
+		refused(t, p, "side", "not committed")
+	})
+	t.Run("untracked file in the way", func(t *testing.T) {
+		t.Parallel()
+		p := start()
+		p.grove.WriteFile("new", []byte("mine"))
+		refused(t, p, "side", "untracked")
+	})
+	t.Run("file against folder", func(t *testing.T) {
+		t.Parallel()
+		p := sides(t, map[string]string{"f": "1"}, map[string]string{"d": "file"}, map[string]string{"d/inside": "x"})
+		refused(t, p, "side", "folder on the other")
+	})
+	t.Run("unrelated history", func(t *testing.T) {
+		t.Parallel()
+		p := start()
+		tree := output(p.grove, "write-tree")
+		id := output(p.grove, "commit-tree", tree, "-m", "alone")
+		p.grove.WriteFile(".grove/refs/heads/alone", []byte(id+"\n"))
+		refused(t, p, "alone", "no history")
+		if res := p.grove.RunGrove("merge-base", "main", "alone"); res.ExitCode == 0 || res.Stdout != "" {
+			t.Errorf("merge-base of unrelated: %d %q", res.ExitCode, res.Stdout)
+		}
+	})
+	t.Run("mistakes", func(t *testing.T) {
+		t.Parallel()
+		p := start()
+		refused(t, p, "nope", "unknown revision")
+		refused(t, p, "--hard", "usage")
+		refused(t, p, output(p.grove, "hash-object", "f"), "")
+		e := initEnv(t)
+		if res := e.RunGrove("merge", "main"); res.ExitCode == 0 {
+			t.Error("merge before the first commit worked")
+		}
+	})
 }

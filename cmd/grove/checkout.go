@@ -34,19 +34,13 @@ func runCheckout(c *cli, args []string) error {
 	}
 	defer unlock()
 
-	head, err := refs.ReadHead(r)
+	s, err := readState(r)
 	if err != nil {
 		return err
 	}
-	pending, err := refs.PendingSwitch(r)
-	if err != nil {
-		return err
-	}
-	if pending == head.ID { // HEAD had moved: only the record was left
-		if err := refs.EndSwitch(r); err != nil {
-			return err
-		}
-		pending = ""
+	head, pending := s.head, s.pending
+	if s.merging {
+		return fmt.Errorf("you are merging %s; finish with grove commit, or undo it with grove merge --abort", s.merge.Name)
 	}
 	if pending != "" {
 		if create {
@@ -180,7 +174,7 @@ func switchFiles(c *cli, r *repo.Repo, fromID, toID string) error {
 	if err != nil {
 		return err
 	}
-	if err := clean(c, r, from, staged); err != nil {
+	if err := clean(c, r, "switch", from, staged); err != nil {
 		return err
 	}
 	if err := s.Check(r.WorkTree, r.Path("objects"), from, foldCase); err != nil {
@@ -238,7 +232,7 @@ func resume(c *cli, r *repo.Repo, head refs.Head, pending, name string) error {
 }
 
 // clean refuses unless the staging list and the listed files are as committed.
-func clean(c *cli, r *repo.Repo, committed, staged []index.Entry) error {
+func clean(c *cli, r *repo.Repo, doing string, committed, staged []index.Entry) error {
 	// Untracked files do not matter here: Check looks at any in the way.
 	st, err := worktree.Compare(r.WorkTree, committed, staged, worktree.IgnoreAll(), c.stderr)
 	if err != nil {
@@ -249,7 +243,7 @@ func clean(c *cli, r *repo.Repo, committed, staged []index.Entry) error {
 		if n > 1 {
 			more = fmt.Sprintf(" and %d more", n-1)
 		}
-		return fmt.Errorf("cannot switch: %s%s changed and not committed (see grove status)", quotePath(st.Changes[0].Path, false), more)
+		return fmt.Errorf("cannot %s: %s%s changed and not committed (see grove status)", doing, quotePath(st.Changes[0].Path, false), more)
 	}
 	return nil
 }

@@ -22,7 +22,7 @@ func runCommit(c *cli, args []string) error {
 		messages = append(messages, args[i+1])
 	}
 	message := cleanMessage(strings.Join(messages, "\n\n"))
-	if message == "" {
+	if message == "" && len(messages) > 0 {
 		return errors.New(usage)
 	}
 
@@ -36,9 +36,31 @@ func runCommit(c *cli, args []string) error {
 	}
 	defer unlock()
 
-	head, err := refs.ReadHead(r)
+	s, err := readState(r)
 	if err != nil {
 		return err
+	}
+	head := s.head
+	if s.merging {
+		conflicts, err := refs.ReadConflicts(r)
+		if err != nil {
+			return err
+		}
+		if len(conflicts) > 0 {
+			return fmt.Errorf("cannot commit: %s is still in conflict (fix it, then grove add)", quotePath(conflicts[0].Path, false))
+		}
+		if message == "" {
+			message = s.merge.Message
+		}
+		id, err := commitMerge(r, head, s.merge, message)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(c.stdout, id)
+		return nil
+	}
+	if message == "" {
+		return errors.New(usage)
 	}
 	entries, err := loadIndex(r)
 	if err != nil {

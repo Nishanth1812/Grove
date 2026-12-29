@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/merge"
 	"github.com/Nishanth1812/grove/internal/object"
 	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
@@ -97,7 +98,22 @@ func runAdd(c *cli, args []string) error {
 	if entries, err = stage(r, entries, targets, slices.Compact(files)); err != nil {
 		return err
 	}
-	return index.Write(r.Path(index.FileName), entries)
+	if err := index.Write(r.Path(index.FileName), entries); err != nil {
+		return err
+	}
+	return resolve(r, func(path string) bool {
+		return slices.ContainsFunc(targets, func(t target) bool { return under(path, t.rel) })
+	})
+}
+
+// resolve takes the paths that done picks off the list of conflicts, once the
+// staging list holds what the user settled on.
+func resolve(r *repo.Repo, done func(path string) bool) error {
+	conflicts, err := refs.ReadConflicts(r)
+	if err != nil || len(conflicts) == 0 {
+		return err
+	}
+	return refs.WriteConflicts(r, slices.DeleteFunc(conflicts, func(k merge.Conflict) bool { return done(k.Path) }))
 }
 
 // pathArgs returns the paths in args. Before "--" none may look like a flag.

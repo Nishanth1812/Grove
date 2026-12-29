@@ -3,14 +3,21 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
+	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/merge"
 	"github.com/Nishanth1812/grove/internal/object"
 	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
+	"github.com/Nishanth1812/grove/internal/worktree"
 )
 
-const mergeBaseUsage = "usage: grove merge-base <commit> <commit>"
+const (
+	mergeUsage     = "usage: grove merge (<branch> | <commit>)"
+	mergeBaseUsage = "usage: grove merge-base <commit> <commit>"
+)
 
 // runMergeBase only reads, so it takes no lock.
 func runMergeBase(c *cli, args []string) error {
@@ -40,4 +47,237 @@ func runMergeBase(c *cli, args []string) error {
 
 func bases(r *repo.Repo, a, b string) ([]string, error) {
 	return merge.Bases(func(id string) (object.Commit, error) { return readCommit(r, id) }, a, b)
+}
+
+func runMerge(c *cli, args []string) error {
+	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+		return errors.New(mergeUsage)
+	}
+	r, err := repo.Open(c.cwd)
+	if err != nil {
+		return err
+	}
+	unlock, err := r.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	s, err := readState(r)
+	if err != nil {
+		return err
+	}
+	switch {
+	case s.merging && s.pending != "":
+		return resumeMerge(c, r, s, args[0])
+	case s.merging:
+		return fmt.Errorf("a merge of %s is in progress; finish it with grove commit", s.merge.Name)
+	case s.pending != "":
+		return fmt.Errorf("a switch to %s is unfinished; %s", s.pending[:7], howToFinish(s.head))
+	}
+	return startMerge(c, r, s.head, args[0])
+}
+
+func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
+	if head.ID == "" {
+		return errors.New("cannot merge before the first commit; use grove checkout")
+	}
+	target, err := findTarget(r, name)
+	if err != nil {
+		return err
+	}
+	m := refs.Merge{Theirs: target.ID, Ours: head.ID, Name: name, Message: "Merge commit '" + name + "'"}
+	if target.Branch != "" {
+		m.Name, m.Message = target.Branch, "Merge branch '"+target.Branch+"'"
+	}
+	// Git does not say "into" for the branches projects start with.
+	switch head.Branch {
+	case "main", "master":
+	case "":
+		m.Message += " into HEAD"
+	default:
+		m.Message += " into " + head.Branch
+	}
+
+	found, err := bases(r, m.Ours, m.Theirs)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(found) == 0:
+		return fmt.Errorf("cannot merge: %s shares no history with HEAD", name)
+	case found[0] == m.Theirs:
+		fmt.Fprintln(c.stdout, "Already up to date.")
+		return nil
+	case len(found) > 1:
+		fmt.Fprintf(c.stderr, "note: there is more than one common ancestor; using %s\n", found[0][:7])
+	}
+
+	ours, res, err := planMerge(r, m)
+	if err != nil {
+		return err
+	}
+	staged, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	if err := clean(c, r, "merge", ours, staged); err != nil {
+		return err
+	}
+	foldCase := worktree.FoldsCase(r.GroveDir)
+	s, err := worktree.PlanSwitch(ours, res.Folder, foldCase)
+	if err != nil {
+		return err
+	}
+	if err := s.Check(r.WorkTree, r.Path("objects"), ours, foldCase); err != nil {
+		return err
+	}
+	// The order matters: with a merge recorded and no switch pending, the files
+	// are all in place, and commit may finish it.
+	if err := refs.BeginSwitch(r, m.Theirs); err != nil {
+		return err
+	}
+	if err := refs.BeginMerge(r, m); err != nil {
+		return err
+	}
+	return finishMerge(c, r, head, m, s, res, staged)
+}
+
+// planMerge works out what a merge comes to. It reads only the commits, so it
+// gives the same answer however far the merge got.
+func planMerge(r *repo.Repo, m refs.Merge) (ours []index.Entry, res merge.Result, err error) {
+	found, err := bases(r, m.Ours, m.Theirs)
+	if err == nil && len(found) == 0 {
+		err = errors.New("the merged commits share no history")
+	}
+	if err != nil {
+		return nil, res, err
+	}
+	var lists [3][]index.Entry
+	for i, id := range []string{found[0], m.Ours, m.Theirs} {
+		if lists[i], err = commitFiles(r, id); err != nil {
+			return nil, res, err
+		}
+	}
+	res, err = merge.Files(r.Path("objects"), lists[0], lists[1], lists[2],
+		merge.Labels{Ours: "HEAD", Base: found[0][:7], Theirs: m.Name})
+	return lists[1], res, err
+}
+
+// finishMerge writes the result of a merge that has been recorded, and moves
+// HEAD if nothing is left for the user to do.
+func finishMerge(c *cli, r *repo.Repo, head refs.Head, m refs.Merge, s worktree.Switch, res merge.Result, staged []index.Entry) error {
+	if err := apply(r, s, res.Staged, staged); err != nil {
+		return err
+	}
+	found, err := bases(r, m.Ours, m.Theirs)
+	if err != nil {
+		return err
+	}
+	if found[0] == m.Ours { // nothing of ours to combine: just move forward
+		if err := refs.UpdateHead(r, head, m.Theirs); err != nil {
+			return err
+		}
+		if err := refs.EndMerge(r); err != nil {
+			return err
+		}
+		if err := refs.EndSwitch(r); err != nil {
+			return err
+		}
+		fmt.Fprintf(c.stdout, "Updating %s..%s\nFast-forward\n", m.Ours[:7], m.Theirs[:7])
+		return nil
+	}
+	if err := refs.WriteConflicts(r, res.Conflicts); err != nil {
+		return err
+	}
+	if err := refs.EndSwitch(r); err != nil {
+		return err
+	}
+	if len(res.Conflicts) > 0 {
+		printConflicts(c, m, res)
+		return errors.New("automatic merge failed; fix the conflicts, grove add the files, then grove commit")
+	}
+	id, err := commitMerge(r, head, m, m.Message)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "Merge made: %s\n", id[:7])
+	return nil
+}
+
+func printConflicts(c *cli, m refs.Merge, res merge.Result) {
+	marked := make(map[string]bool) // paths whose two versions differ
+	for i, e := range res.Folder {
+		marked[e.Path] = e.ID != res.Staged[i].ID
+	}
+	for _, k := range res.Conflicts {
+		path := quotePath(k.Path, false)
+		switch {
+		case k.Code == "DU":
+			fmt.Fprintf(c.stdout, "CONFLICT (modify/delete): %s deleted in HEAD and modified in %s; theirs is in the folder\n", path, m.Name)
+		case k.Code == "UD":
+			fmt.Fprintf(c.stdout, "CONFLICT (modify/delete): %s modified in HEAD and deleted in %s; ours is kept\n", path, m.Name)
+		case !marked[k.Path]:
+			fmt.Fprintf(c.stdout, "CONFLICT (%s): %s cannot be marked; ours is kept\n", conflictKind(k.Code), path)
+		default:
+			fmt.Fprintf(c.stdout, "CONFLICT (%s): merge conflict in %s\n", conflictKind(k.Code), path)
+		}
+	}
+}
+
+func conflictKind(code string) string {
+	if code == "AA" {
+		return "add/add"
+	}
+	return "content"
+}
+
+// commitMerge commits the staging list with both sides of the merge as parents
+// and ends the merge.
+func commitMerge(r *repo.Repo, head refs.Head, m refs.Merge, message string) (string, error) {
+	entries, err := loadIndex(r)
+	if err != nil {
+		return "", err
+	}
+	tree, err := index.WriteTree(r.Path("objects"), entries)
+	if err != nil {
+		return "", err
+	}
+	id, err := storeCommit(r, tree, []string{head.ID, m.Theirs}, message)
+	if err != nil {
+		return "", fmt.Errorf("commit: %w", err)
+	}
+	if err := refs.UpdateHead(r, head, id); err != nil {
+		return "", err
+	}
+	return id, refs.EndMerge(r)
+}
+
+// resumeMerge finishes a merge that was cut short while writing files. A file
+// may be as we had it, as the merge leaves it, or missing.
+func resumeMerge(c *cli, r *repo.Repo, s state, name string) error {
+	target, err := findTarget(r, name)
+	if err != nil {
+		return err
+	}
+	if target.ID != s.merge.Theirs {
+		return fmt.Errorf("a merge was cut short; run grove merge %s to finish it, or grove merge --abort", s.merge.Name)
+	}
+	ours, res, err := planMerge(r, s.merge)
+	if err != nil {
+		return err
+	}
+	foldCase := worktree.FoldsCase(r.GroveDir)
+	sw, err := worktree.PlanSwitch(ours, res.Folder, foldCase)
+	if err != nil {
+		return err
+	}
+	staged, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	if err := sw.Check(r.WorkTree, r.Path("objects"), slices.Concat(ours, res.Folder), foldCase); err != nil {
+		return err
+	}
+	return finishMerge(c, r, s.head, s.merge, sw, res, staged)
 }

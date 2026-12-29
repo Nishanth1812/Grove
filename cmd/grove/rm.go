@@ -67,5 +67,8 @@ func runRm(c *cli, args []string) error {
 	}
 
 	entries = slices.DeleteFunc(entries, func(e index.Entry) bool { return remove[e.Path] })
-	return index.Write(r.Path(index.FileName), entries)
+	if err := index.Write(r.Path(index.FileName), entries); err != nil {
+		return err
+	}
+	return resolve(r, func(path string) bool { return remove[path] })
 }
