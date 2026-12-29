@@ -6,7 +6,7 @@
 
 A version control system in Go, built on Git's object format. &middot; [Brand guide](assets/brand/README.md)
 
-**Status:** Active development &mdash; Phases 0&ndash;8 complete (repository init, blobs, trees, commits, branches, the staging area, status, and switching branches).
+**Status:** Active development &mdash; Phases 0&ndash;9 complete (repository init, blobs, trees, commits, branches, the staging area, status, switching branches, and diff).
 
 ---
 
@@ -47,6 +47,7 @@ Implemented commands so far:
 - `grove rm --cached <path>...` — unstage files without touching them on disk
 - `grove ls-files --stage` — list what is staged, in the same layout as Git
 - `grove status [--short]` — show what is staged, changed and untracked; `--short` matches `git status --porcelain`
+- `grove diff [--staged | <commit> <commit>]` — show changed lines: not yet staged, staged, or between two commits
 - `grove write-tree` — turn the staging list into tree objects
 - `grove ls-tree [-r] <tree-id>` — list entries in a tree object (recursively with `-r`)
 - `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` — create a commit object pointing to a tree
@@ -74,6 +75,12 @@ Grove does not follow links inside `.grove`: a repository that holds one where a
 ```
 
 `GROVE_AUTHOR_NAME`, `GROVE_AUTHOR_EMAIL`, `GROVE_AUTHOR_DATE` and the matching `GROVE_COMMITTER_*` variables override it for one command. Dates are written `<unix-seconds> <+HHMM>`, for example `1700000000 +0530`.
+
+### Comparing versions
+
+`grove diff` shows what changed in the folder since it was staged, `grove diff --staged` what the next commit would change, and `grove diff <commit> <commit>` what changed between two commits, each given as an ID, a branch or `HEAD`. The output is laid out as Git's, and `git apply` accepts it for text files.
+
+Unlike Git, it names no function after the `@@` signs, does not detect renames, has no colour and cannot be limited to some paths. A file that has become a link is only warned about. Two large files with most of their lines in a different order take noticeably longer to compare.
 
 ### Switching branches
 
@@ -121,7 +128,7 @@ Commands that change files, branches or the staging list take `.grove/lock`. If 
 - [x] **Phase 6:** Staging area (`add`, `rm --cached`, `ls-files --stage`)
 - [x] **Phase 7:** Working tree status (`status`, `status --short`) and `.groveignore`
 - [x] **Phase 8:** Crash-safe branch switching (`checkout`, `checkout -b`)
-- [ ] **Phase 9:** Unified diff (`diff`, `diff --staged`, commit-to-commit)
+- [x] **Phase 9:** Unified diff (`diff`, `diff --staged`, commit-to-commit)
 - [ ] **Phase 10:** Three-way merge, `merge-base`, `diff3` conflict markers, and `merge --abort`
 
 ### Storage & beyond Git
