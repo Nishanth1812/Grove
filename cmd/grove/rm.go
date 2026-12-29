@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,9 @@ import (
 // --cached is required until Grove can delete them recoverably.
 func runRm(c *cli, args []string) error {
 	const usage = "usage: grove rm --cached <path>..."
+	if len(args) == 2 && args[0] == "--cached" && isHelpFlag(args[1]) {
+		return flag.ErrHelp
+	}
 	if len(args) < 2 || args[0] != "--cached" {
 		return errors.New(usage)
 	}
