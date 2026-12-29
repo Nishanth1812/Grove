@@ -70,6 +70,10 @@ func TestHunksMatchGit(t *testing.T) {
 		"loses a newline":      {"a\nb\n", "a\nb"},
 		"neither has one, far": {numbered(10, nil) + "end", "x\n" + numbered(10, nil) + "end"},
 		"Windows line endings": {"a\r\nb\r\n", "a\r\nc\r\n"},
+		// Which of two equal lines changed: Git brings changes together.
+		"joins the earlier change": {"\na\na\n", "a\n"},
+		"sits by what it replaced": {"u1\nu2\nu3\n\n", "u1\n\n\n"},
+		"a type turned alias":      {"type Note string\n\nfunc (n Note) Signal() {}\n\nfunc (n Note) String() string {\n\treturn string(n)\n}\n", "type Note = syscall.Note\n"},
 	} {
 		if got, want := hunks(t, c[0], c[1]), gitHunks(e, c[0], c[1]); got != want {
 			t.Errorf("%s:\ngrove:\n%sgit:\n%s", name, got, want)

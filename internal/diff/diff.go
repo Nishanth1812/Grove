@@ -99,8 +99,8 @@ func changes(x, y []int, count int) (gone, came []bool) {
 	for j, changed := range m.came {
 		came[atB[j]] = changed
 	}
-	slideDown(x, gone)
-	slideDown(y, came)
+	compact(x, gone, came)
+	compact(y, came, gone)
 	return gone, came
 }
 
@@ -203,26 +203,97 @@ func (m *myers) middle(a, b []int) (x, y, u, v int) {
 	panic("diff: the two searches never met")
 }
 
-// slideDown moves each run of changed lines as far down as it can go without
-// changing what it says, as Git does: of two equal lines, the later one is the
-// one that changed.
-func slideDown(lines []int, changed []bool) {
-	for start := 0; start < len(lines); start++ {
-		if !changed[start] {
-			continue
-		}
-		end := start
-		for end < len(lines) && changed[end] {
-			end++
-		}
-		for end < len(lines) && lines[start] == lines[end] {
-			changed[start], changed[end] = false, true
-			start, end = start+1, end+1
-			for end < len(lines) && changed[end] {
-				end++
+// run is a stretch of changed lines. Between two unchanged lines that follow
+// each other it is empty.
+type run struct{ start, end int }
+
+func (g *run) grow(changed []bool) {
+	for g.end = g.start; g.end < len(changed) && changed[g.end]; g.end++ {
+	}
+}
+
+// next moves to the run after the following unchanged line.
+func (g *run) next(changed []bool) bool {
+	if g.end == len(changed) {
+		return false
+	}
+	g.start = g.end + 1
+	g.grow(changed)
+	return true
+}
+
+// previous moves to the run before the preceding unchanged line.
+func (g *run) previous(changed []bool) {
+	g.end = max(g.start-1, 0)
+	for g.start = g.end; g.start > 0 && changed[g.start-1]; g.start-- {
+	}
+}
+
+// down moves a run one line later, if that says the same: the line it leaves
+// equals the line it takes. It takes in any run it then touches.
+func (g *run) down(lines []int, changed []bool) bool {
+	if g.end == len(lines) || lines[g.start] != lines[g.end] {
+		return false
+	}
+	changed[g.start], changed[g.end] = false, true
+	g.start, g.end = g.start+1, g.end+1
+	for g.end < len(changed) && changed[g.end] {
+		g.end++
+	}
+	return true
+}
+
+// up is down the other way.
+func (g *run) up(lines []int, changed []bool) bool {
+	if g.start == 0 || lines[g.start-1] != lines[g.end-1] {
+		return false
+	}
+	g.start, g.end = g.start-1, g.end-1
+	changed[g.start], changed[g.end] = true, false
+	for g.start > 0 && changed[g.start-1] {
+		g.start--
+	}
+	return true
+}
+
+// compact moves the changed runs of one file to where Git shows them. Where
+// equal lines leave a choice, runs that can meet are joined, a run goes beside
+// the change in the other file that it replaces, and otherwise as low as it
+// can.
+func compact(lines []int, changed, other []bool) {
+	var g, o run // o follows g through the unchanged lines of the other file
+	g.grow(changed)
+	o.grow(other)
+	for {
+		if g.end > g.start {
+			var highest, beside int
+			for size := 0; size != g.end-g.start; { // until it joins no more
+				size = g.end - g.start
+				for g.up(lines, changed) {
+					o.previous(other)
+				}
+				highest, beside = g.end, -1
+				if o.end > o.start {
+					beside = g.end
+				}
+				for g.down(lines, changed) {
+					o.next(other)
+					if o.end > o.start {
+						beside = g.end
+					}
+				}
+			}
+			if g.end != highest && beside >= 0 {
+				for o.end == o.start {
+					g.up(lines, changed)
+					o.previous(other)
+				}
 			}
 		}
-		start = end
+		if !g.next(changed) {
+			return
+		}
+		o.next(other)
 	}
 }
 
