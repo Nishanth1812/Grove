@@ -179,7 +179,6 @@ Planned:
 - **Undo everything:** `grove undo` and `grove redo` for every command that changes something, including `merge --abort`.
 - **Friendlier daily work:** `merge --preview`, warnings about likely secrets and very large files, and `--json` output.
 - **JSON-aware merge:** merging `.json` files key by key while keeping their formatting. This will differ from Git on purpose.
-- **Prebuilt programs** for Windows, Linux and macOS.
 
 ## Working on Grove
 
@@ -189,3 +188,7 @@ go test ./...
 ```
 
 The tests need `git` installed, because they compare Grove's results with Git's. They use temporary folders and their own Git configuration. Work happens on `dev`, and `main` takes pull requests.
+
+### Releasing
+
+CI builds the downloads on every run and tries each one on its own system (`scripts/package.sh` and `scripts/smoke.sh`). Pushing a `v*` tag also creates a draft release with those files. Read the draft, then publish it by hand.
