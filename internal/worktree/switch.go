@@ -309,3 +309,11 @@ func removeEmptyTree(dir string) error {
 	}
 	return os.Remove(dir)
 }
+
+// FoldsCase reports whether the disk holding dir, whose name has letters in it,
+// takes names that differ only in letter case to be the same.
+func FoldsCase(dir string) bool {
+	a, errA := os.Lstat(dir)
+	b, errB := os.Lstat(filepath.Join(filepath.Dir(dir), strings.ToUpper(filepath.Base(dir))))
+	return errA == nil && errB == nil && os.SameFile(a, b)
+}

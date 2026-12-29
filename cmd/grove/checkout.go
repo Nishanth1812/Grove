@@ -1,0 +1,200 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/refs"
+	"github.com/Nishanth1812/grove/internal/repo"
+	"github.com/Nishanth1812/grove/internal/worktree"
+)
+
+const checkoutUsage = "usage: grove checkout (<branch> | <commit> | -b <new-branch>)"
+
+func runCheckout(c *cli, args []string) error {
+	create := len(args) == 2 && args[0] == "-b"
+	if !create && len(args) != 1 {
+		return errors.New(checkoutUsage)
+	}
+	name := args[len(args)-1]
+	if name == "" || strings.HasPrefix(name, "-") {
+		return errors.New(checkoutUsage)
+	}
+
+	r, err := repo.Open(c.cwd)
+	if err != nil {
+		return err
+	}
+	unlock, err := r.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	head, err := refs.ReadHead(r)
+	if err != nil {
+		return err
+	}
+	if create {
+		return newBranch(c, r, head, name)
+	}
+	if name == head.Branch || name == "HEAD" {
+		if head.Branch == "" {
+			fmt.Fprintf(c.stdout, "HEAD is already at %s\n", head.ID[:min(7, len(head.ID))])
+		} else {
+			fmt.Fprintf(c.stdout, "Already on '%s'\n", head.Branch)
+		}
+		return nil
+	}
+
+	target, err := findTarget(r, name)
+	if err != nil {
+		return err
+	}
+	if err := switchFiles(c, r, head.ID, target.ID); err != nil {
+		return err
+	}
+	// Last, so that HEAD names the new commit only once its files are there.
+	if err := refs.SetHead(r, target); err != nil {
+		return err
+	}
+	if target.Branch == "" {
+		fmt.Fprintf(c.stdout, "HEAD is now detached at %s\n", target.ID[:7])
+	} else {
+		fmt.Fprintf(c.stdout, "Switched to branch '%s'\n", target.Branch)
+	}
+	return nil
+}
+
+// newBranch adds a branch at the current commit and switches to it. No file
+// changes, so what is not committed yet stays. Before the first commit there
+// is nothing to add; HEAD just names the branch to commit on.
+func newBranch(c *cli, r *repo.Repo, head refs.Head, name string) error {
+	if err := refs.ValidateBranchName(name); err != nil {
+		return err
+	}
+	if head.ID != "" {
+		if _, err := readCommit(r, head.ID); err != nil {
+			return err
+		}
+		if err := refs.CreateBranch(r, name, head.ID); err != nil {
+			return err
+		}
+	}
+	if err := refs.SetHead(r, refs.Head{Branch: name}); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "Switched to a new branch '%s'\n", name)
+	return nil
+}
+
+// findTarget reads name as a branch, or else as a commit to stand on directly.
+func findTarget(r *repo.Repo, name string) (refs.Head, error) {
+	if refs.ValidateBranchName(name) == nil {
+		id, err := refs.ReadBranch(r, name)
+		if err != nil {
+			return refs.Head{}, err
+		}
+		if id != "" {
+			return refs.Head{Branch: name, ID: id}, nil
+		}
+	}
+	id, err := refs.Resolve(r, name)
+	if err != nil {
+		return refs.Head{}, err
+	}
+	return refs.Head{ID: id}, nil
+}
+
+// commitFiles lists the files of a commit, or none for "".
+func commitFiles(r *repo.Repo, id string) ([]index.Entry, error) {
+	if id == "" {
+		return nil, nil
+	}
+	commit, err := readCommit(r, id)
+	if err != nil {
+		return nil, err
+	}
+	return index.ReadTree(r.Path("objects"), commit.Tree)
+}
+
+// switchFiles makes the folder and the staging list go from one commit to
+// another. It refuses if anything that is not committed would be lost.
+func switchFiles(c *cli, r *repo.Repo, fromID, toID string) error {
+	from, err := commitFiles(r, fromID)
+	if err != nil {
+		return err
+	}
+	to, err := commitFiles(r, toID)
+	if err != nil {
+		return err
+	}
+	foldCase := worktree.FoldsCase(r.GroveDir)
+	s, err := worktree.PlanSwitch(from, to, foldCase)
+	if err != nil {
+		return err
+	}
+	if len(s.Write)+len(s.Delete) == 0 {
+		return nil // the same files: nothing to lose, so nothing to check
+	}
+
+	staged, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	if err := clean(c, r, from, staged); err != nil {
+		return err
+	}
+	if err := s.Check(r.WorkTree, r.Path("objects"), from, foldCase); err != nil {
+		return err
+	}
+	return apply(r, s, to, staged)
+}
+
+// clean refuses unless the staging list and the listed files are as committed.
+func clean(c *cli, r *repo.Repo, committed, staged []index.Entry) error {
+	ignore, err := worktree.ReadIgnore(r.WorkTree, c.stderr)
+	if err != nil {
+		return err
+	}
+	st, err := worktree.Compare(r.WorkTree, committed, staged, ignore, c.stderr)
+	if err != nil {
+		return err
+	}
+	if n := len(st.Changes); n > 0 {
+		more := ""
+		if n > 1 {
+			more = fmt.Sprintf(" and %d more", n-1)
+		}
+		return fmt.Errorf("cannot switch: %s%s changed and not committed (see grove status)", quotePath(st.Changes[0].Path, false), more)
+	}
+	return nil
+}
+
+// apply writes the files and then the staging list that describes them. old is
+// the list as it was.
+func apply(r *repo.Repo, s worktree.Switch, to, old []index.Entry) error {
+	written, err := s.Apply(r.WorkTree, r.Path("objects"), r.Path("checkout-tmp"))
+	if err != nil {
+		return err
+	}
+	known := make(map[string]index.Entry, len(written)+len(old))
+	for _, e := range old {
+		known[e.Path] = e
+	}
+	for _, e := range written {
+		known[e.Path] = e
+	}
+	list := make([]index.Entry, len(to))
+	for i, e := range to {
+		// A file not written keeps what was known of it. Without that, the
+		// time is left at 0, and the file is read to compare it.
+		if k, ok := known[e.Path]; ok && k.ID == e.ID && k.Mode == e.Mode {
+			e = k
+		}
+		list[i] = e
+	}
+	return index.Write(r.Path(index.FileName), list)
+}
