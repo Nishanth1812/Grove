@@ -55,7 +55,7 @@ func ReadIgnore(top string, warn io.Writer) (Ignore, error) {
 
 	var ig Ignore
 	for _, line := range strings.Split(strings.TrimPrefix(string(data), "\ufeff"), "\n") {
-		line = strings.TrimRight(line, " \r")
+		line = trimSpaces(strings.TrimRight(line, "\r"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -97,6 +97,16 @@ func (ig Ignore) match(name string, isDir bool) bool {
 	return false
 }
 
+// trimSpaces drops trailing spaces, except one escaped with a backslash.
+func trimSpaces(line string) string {
+	end := len(strings.TrimRight(line, " "))
+	slashes := end - len(strings.TrimRight(line[:end], `\`))
+	if end < len(line) && slashes%2 == 1 {
+		end++
+	}
+	return line[:end]
+}
+
 // compile turns a name pattern into a regular expression. Matching it without
 // letter case, as Git does on Windows and macOS, then works for [ ] sets too.
 func compile(glob string) (*regexp.Regexp, error) {
@@ -119,6 +129,14 @@ func compile(glob string) (*regexp.Regexp, error) {
 				expr += regexp.QuoteMeta(c)
 			}
 		case inSet:
+			// A named class such as [:digit:] is the same in Go's syntax.
+			if strings.HasPrefix(glob[i:], "[:") {
+				if end := strings.Index(glob[i:], ":]"); end > 0 {
+					expr += glob[i : i+end+2]
+					i += end + 1
+					continue
+				}
+			}
 			inSet = c != "]"
 			if c == "-" || c == "]" {
 				expr += c
@@ -128,7 +146,8 @@ func compile(glob string) (*regexp.Regexp, error) {
 		case c == "[":
 			inSet = true
 			expr += c
-			if strings.HasPrefix(glob[i+1:], "^") {
+			// Git writes "not these" as [!...] or [^...].
+			if strings.HasPrefix(glob[i+1:], "^") || strings.HasPrefix(glob[i+1:], "!") {
 				i++
 				expr += "^"
 			}
