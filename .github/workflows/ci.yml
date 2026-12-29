@@ -1,11 +1,12 @@
 name: CI
 
-# A push to dev runs the tests and tries the Linux download. A version tag, or a
-# run started by hand, also tries the other five downloads, and a tag drafts a release.
+# A push to dev runs the tests. Once that work is merged into main, the downloads
+# are built and tried as well, and a version tag then drafts a release of them.
 on:
   push:
     branches:
       - dev
+      - main
     tags:
       - 'v*'
     # Skipped for branch pushes that only touch these. Tags always run.
@@ -68,9 +69,10 @@ jobs:
           TEMP: ${{ runner.temp }}
         run: go test -count=1 ${{ matrix.flags }} ./...
 
-  # Runs beside the tests rather than after them, so that a push finishes sooner.
+  # Only for what is on main or tagged. It runs beside the tests, not after them.
   package:
     name: Build downloads
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -87,11 +89,7 @@ jobs:
       - name: Build and pack
         run: bash scripts/package.sh "$RUNNER_TEMP/dist" "$TAG"
 
-      - name: Try the linux/amd64 download
-        run: bash scripts/smoke.sh "$RUNNER_TEMP/dist" linux amd64 "$TAG"
-
       - name: Keep the downloads
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: downloads
@@ -103,13 +101,13 @@ jobs:
   smoke:
     name: Try the ${{ matrix.os }}/${{ matrix.arch }} download
     needs: package
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
+          - { runner: ubuntu-latest, os: linux, arch: amd64 }
           - { runner: ubuntu-24.04-arm, os: linux, arch: arm64 }
           - { runner: windows-latest, os: windows, arch: amd64 }
           - { runner: windows-11-arm, os: windows, arch: arm64 }

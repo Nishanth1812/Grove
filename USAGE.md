@@ -191,4 +191,4 @@ The tests need `git` installed, because they compare Grove's results with Git's.
 
 ### Releasing
 
-A push to `dev` builds all six downloads and tries the Linux one (`scripts/package.sh` and `scripts/smoke.sh`). To try all six before tagging, run `gh workflow run ci.yml --ref dev`. Pushing a `v*` tag does the same and creates a draft release with the files. Read the draft, then publish it by hand.
+A push to `dev` runs only the tests. After a merge into `main`, CI also builds the six downloads and tries each one on its own system (`scripts/package.sh` and `scripts/smoke.sh`). When that run has passed, push a `v*` tag: it builds them again and creates a draft release with the files. Read the draft, then publish it by hand.
