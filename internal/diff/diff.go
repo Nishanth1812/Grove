@@ -37,7 +37,7 @@ func Lines(old, new []byte) []Line {
 		return out
 	}
 	x, y := number(a), number(b)
-	gone, came := changes(x, y)
+	gone, came := changes(x, y, len(numbers))
 
 	out := make([]Line, 0, max(len(a), len(b)))
 	for i, j := 0, 0; i < len(a) || j < len(b); {
@@ -67,12 +67,13 @@ func split(data []byte) []string {
 
 // changes marks the lines of x that were removed and those of y that were
 // added. The rest pair up in order.
-func changes(x, y []int) (gone, came []bool) {
+// Lines are numbered below count.
+func changes(x, y []int, count int) (gone, came []bool) {
 	gone, came = make([]bool, len(x)), make([]bool, len(y))
 	// A line the other file does not have is changed, whatever else is. Leaving
 	// those out makes files with little in common quick.
 	only := func(lines, other []int, changed []bool) (kept, at []int) {
-		has := make(map[int]bool, len(other))
+		has := make([]bool, count)
 		for _, n := range other {
 			has[n] = true
 		}
