@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -112,6 +114,10 @@ func (c *cli) run(args []string) int {
 			err = fmt.Errorf("command %q is not implemented yet", name)
 		default:
 			err = cmd.run(c, rest)
+			if errors.Is(err, flag.ErrHelp) {
+				printCommandHelp(c.stdout, cmd)
+				err = nil
+			}
 		}
 	}
 

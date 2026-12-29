@@ -121,3 +121,16 @@ func TestLogOfAnotherBranch(t *testing.T) {
 		t.Fatalf("log old = %q", out)
 	}
 }
+
+func TestBranchListShowsADetachedHead(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("a", []byte("a"))
+	e.MustRunGrove("add", "a")
+	e.MustRunGrove("commit", "-m", "m")
+	id := output(e, "rev-parse", "HEAD")
+	e.WriteFile(".grove/HEAD", []byte(id+"\n"))
+	want := "* (HEAD detached at " + id[:7] + ")\n  main\n"
+	if got := e.MustRunGrove("branch").Stdout; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

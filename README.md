@@ -62,6 +62,8 @@ Implemented commands so far:
 
 Only added files are committed. `.git` and `.grove` folders are never added, and links are skipped; a listed file that has since become a link keeps the version already staged. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it.
 
+A path that begins with a dash goes after `--`, as in `grove add -- -notes`.
+
 Grove does not follow links inside `.grove`: a repository that holds one where a file or folder should be is refused.
 
 ### Configuration
