@@ -126,7 +126,11 @@ func Open(startDir string) (*Repo, error) {
 	dir := absStart
 	for {
 		candidate := filepath.Join(dir, DirName)
-		if cInfo, err := os.Stat(candidate); err == nil && cInfo.IsDir() {
+		if cInfo, err := os.Lstat(candidate); err == nil {
+			// Walking past it would act on some outer project instead.
+			if !cInfo.IsDir() {
+				return nil, fmt.Errorf("invalid Grove repository: %s is not a folder", candidate)
+			}
 			r := &Repo{
 				WorkTree: dir,
 				GroveDir: candidate,
@@ -155,8 +159,24 @@ func (r *Repo) Config() (Config, error) {
 }
 
 func (r *Repo) validate() error {
-	if _, err := os.Stat(r.Path("HEAD")); err != nil {
+	if _, err := os.Lstat(r.Path("HEAD")); err != nil {
 		return fmt.Errorf("invalid Grove repository at %s: missing HEAD", r.GroveDir)
+	}
+	// A link here could read or write outside the repository.
+	for _, p := range []struct {
+		name string
+		dir  bool
+	}{{"HEAD", false}, {"config", false}, {"objects", true}, {"refs", true}, {"refs/heads", true}} {
+		info, err := os.Lstat(r.Path(filepath.FromSlash(p.name)))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("invalid Grove repository at %s: %w", r.GroveDir, err)
+		}
+		if (p.dir && !info.IsDir()) || (!p.dir && !info.Mode().IsRegular()) {
+			return fmt.Errorf("invalid Grove repository at %s: %s is a link or the wrong kind of file", r.GroveDir, p.name)
+		}
 	}
 
 	cfg, err := r.Config()

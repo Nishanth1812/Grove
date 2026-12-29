@@ -62,6 +62,8 @@ Implemented commands so far:
 
 Only added files are committed. `.git` and `.grove` folders are never added, and links are skipped; a listed file that has since become a link keeps the version already staged. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it.
 
+Grove does not follow links inside `.grove`: a repository that holds one where a file or folder should be is refused.
+
 ### Ignoring files
 
 A `.groveignore` file in the project's top folder lists what Grove should not track, so that `grove add .` leaves it out:

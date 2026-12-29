@@ -3,11 +3,15 @@ package repo_test
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/Nishanth1812/grove/internal/object"
+	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
 	"github.com/Nishanth1812/grove/internal/testutil"
 )
@@ -289,4 +293,97 @@ func dirNames(t *testing.T, dir string) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func linkDir(t *testing.T, target, path string) {
+	t.Helper()
+	var err error
+	if runtime.GOOS == "windows" {
+		err = exec.Command("cmd", "/c", "mklink", "/J", path, target).Run()
+	} else {
+		err = os.Symlink(target, path)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenRefusesLinksInsideGrove(t *testing.T) {
+	for _, name := range []string{".", "objects", "refs/heads"} {
+		t.Run(name, func(t *testing.T) {
+			r, err := repo.Init(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := r.Path(filepath.FromSlash(name))
+			outside := filepath.Join(t.TempDir(), "moved")
+			if err := os.Rename(path, outside); err != nil {
+				t.Fatal(err)
+			}
+			linkDir(t, outside, path)
+			if _, err := repo.Open(r.WorkTree); err == nil {
+				t.Fatal("opened a repository with a linked folder")
+			}
+		})
+	}
+	t.Run("config", func(t *testing.T) {
+		r, err := repo.Init(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "c")
+		os.WriteFile(outside, []byte("[core]\n\trepositoryformatversion = 0\n"), 0o644)
+		os.Remove(r.Path("config"))
+		if err := os.Symlink(outside, r.Path("config")); err != nil {
+			t.Skip(err)
+		}
+		if _, err := repo.Open(r.WorkTree); err == nil {
+			t.Fatal("read a linked config")
+		}
+	})
+}
+
+func TestOpenStopsAtAGroveThatIsNotAFolder(t *testing.T) {
+	outer := t.TempDir()
+	if _, err := repo.Init(outer); err != nil {
+		t.Fatal(err)
+	}
+	inner := filepath.Join(outer, "inner")
+	os.Mkdir(inner, 0o755)
+	os.WriteFile(filepath.Join(inner, ".grove"), []byte("x"), 0o644)
+	if r, err := repo.Open(inner); err == nil {
+		t.Fatalf("opened %s", r.WorkTree)
+	}
+}
+
+func TestLinksInsideGroveAreNotFollowed(t *testing.T) {
+	r, err := repo.Init(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An object folder that leads outside is not written into.
+	id, err := object.Hash(object.TypeBlob, []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	linkDir(t, outside, r.Path("objects", id[:2]))
+	if _, err := object.Write(r.Path("objects"), object.TypeBlob, []byte("x")); err == nil {
+		t.Error("wrote an object through a linked folder")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Errorf("outside folder holds %v, %v", entries, err)
+	}
+	// A linked folder of branches is not listed.
+	away := t.TempDir()
+	if err := os.WriteFile(filepath.Join(away, "theirs"), []byte(strings.Repeat("a", 40)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkDir(t, away, r.Path("refs", "heads", "linked"))
+	if names, err := refs.ListBranches(r); err != nil || len(names) != 0 {
+		t.Errorf("branches %v, %v", names, err)
+	}
+	if id, err := refs.ReadBranch(r, "linked/theirs"); err == nil && id != "" {
+		t.Errorf("read %s through a link", id)
+	}
 }
