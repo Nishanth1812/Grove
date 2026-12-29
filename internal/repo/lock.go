@@ -47,9 +47,14 @@ func (r *Repo) Lock() (unlock func(), err error) {
 	done := make(chan struct{})
 	go func() {
 		select {
-		case <-stop:
+		case s := <-stop:
+			stopping.Lock()
 			release()
-			os.Exit(130)
+			status := 130
+			if n, ok := s.(syscall.Signal); ok {
+				status = 128 + int(n)
+			}
+			os.Exit(status)
 		case <-done:
 		}
 	}()

@@ -61,7 +61,11 @@ func TestHoldLock(t *testing.T) {
 }
 
 // Ctrl+C must not leave a lock behind that every later command trips over.
-func TestInterruptRemovesTheLock(t *testing.T) {
+func TestInterruptRemovesTheLock(t *testing.T) { stopHolder(t, interrupt, 130) }
+
+// stopHolder signals a second process that holds the lock.
+func stopHolder(t *testing.T, send func(*os.Process) error, status int) {
+	t.Helper()
 	r, err := repo.Init(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -80,13 +84,13 @@ func TestInterruptRemovesTheLock(t *testing.T) {
 	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || strings.TrimSpace(line) != "locked" {
 		t.Fatalf("helper said %q, %v", line, err)
 	}
-	if err := interrupt(cmd.Process); err != nil {
+	if err := send(cmd.Process); err != nil {
 		t.Skipf("cannot interrupt a process here: %v", err)
 	}
 	err = cmd.Wait()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 130 {
-		t.Errorf("helper ended with %v, want exit status 130", err)
+	if !errors.As(err, &exit) || exit.ExitCode() != status {
+		t.Errorf("helper ended with %v, want exit status %d", err, status)
 	}
 	if _, err := os.Stat(r.Path("lock")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("lock still there: %v", err)
