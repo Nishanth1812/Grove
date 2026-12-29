@@ -6,7 +6,7 @@
 
 A version control system in Go, built on Git's object format. &middot; [Brand guide](assets/brand/README.md)
 
-**Status:** Active development &mdash; Phases 0&ndash;7 complete (repository init, blobs, trees, commits, branches, the staging area, and status).
+**Status:** Active development &mdash; Phases 0&ndash;8 complete (repository init, blobs, trees, commits, branches, the staging area, status, and switching branches).
 
 ---
 
@@ -53,6 +53,7 @@ Implemented commands so far:
 - `grove log [<rev>]` — walk commit history newest-first through every parent, from `HEAD` by default
 - `grove commit -m <message>` — commit what is staged and move the current branch to the new commit
 - `grove branch [<name>]` — list branches, or create one at the current commit
+- `grove checkout (<branch> | <commit> | -b <new-branch>)` — switch to a branch or commit, or to a new branch
 - `grove rev-parse <rev>` — turn `HEAD`, a branch name or a short ID into a full ID (40 hex digits always mean that object, even if a branch has the same name)
 - `grove help [<command>]` — list commands or show usage for a command
 
@@ -74,6 +75,19 @@ Grove does not follow links inside `.grove`: a repository that holds one where a
 
 `GROVE_AUTHOR_NAME`, `GROVE_AUTHOR_EMAIL`, `GROVE_AUTHOR_DATE` and the matching `GROVE_COMMITTER_*` variables override it for one command. Dates are written `<unix-seconds> <+HHMM>`, for example `1700000000 +0530`.
 
+### Switching branches
+
+`grove checkout` changes the files and the staging list to those of another commit. A branch name switches to that branch; a commit ID leaves `HEAD` detached on that commit. `-b` creates a branch at the current commit and switches to it without touching any file. Untracked files stay where they are.
+
+Before changing anything it checks that nothing would be lost, and refuses if:
+
+- anything is uncommitted, staged or not. Git carries some such changes across; Grove does not. When both commits hold the same files, nothing is written and your changes stay.
+- an untracked file is where a committed one belongs, even an ignored one, which Git would overwrite.
+- a link is on the way to a file it would change.
+- the other commit holds a name Windows cannot write (on Windows), or two names that differ only in letter case (on a disk that ignores case).
+
+If a switch is cut short (a crash, a full disk, a file held open on Windows), `status` says so and the commands that change the repository wait. Run `grove checkout` with the same target to finish it, or with the branch you were on to undo it. A file you have edited in the meantime is never overwritten.
+
 ### Ignoring files
 
 A `.groveignore` file in the project's top folder lists what Grove should not track, so that `grove add .` leaves it out:
@@ -91,7 +105,7 @@ Each line matches a file or folder name anywhere in the project; a trailing slas
 
 The staging list is `.grove/grove-index`. A repository made by an earlier version has none, so Grove starts it from the current commit.
 
-Commands that change branches or the staging list take `.grove/lock`. If a command crashed and left it behind, delete the file.
+Commands that change files, branches or the staging list take `.grove/lock`. If a command was killed and left it behind, delete the file.
 
 ## Roadmap
 
@@ -105,7 +119,7 @@ Commands that change branches or the staging list take `.grove/lock`. If a comma
 - [x] **Phase 5:** Branches, `HEAD`, `rev-parse`, and repository locking
 - [x] **Phase 6:** Staging area (`add`, `rm --cached`, `ls-files --stage`)
 - [x] **Phase 7:** Working tree status (`status`, `status --short`) and `.groveignore`
-- [ ] **Phase 8:** Crash-safe branch switching (`checkout`, `checkout -b`)
+- [x] **Phase 8:** Crash-safe branch switching (`checkout`, `checkout -b`)
 - [ ] **Phase 9:** Unified diff (`diff`, `diff --staged`, commit-to-commit)
 - [ ] **Phase 10:** Three-way merge, `merge-base`, `diff3` conflict markers, and `merge --abort`
 
