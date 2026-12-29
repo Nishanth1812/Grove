@@ -406,7 +406,7 @@ func TestConfigReadsGitSyntax(t *testing.T) {
 		t.Fatal(err)
 	}
 	write := func(s string) { os.WriteFile(r.Path("config"), []byte(s), 0o644) }
-	write("[core] # main\n\tbare\n\trepositoryformatversion = 0 # c\n[user]\n\tname = \"Jane  Doe\" ; me\n\temail = j@e.com   # x\n")
+	write("[core] # see [0]\n\tbare\n\trepositoryformatversion = 0 # c\n[user]\n\tname = \"Jane  Doe\" ; me\n\temail = j@e.com   # x\n")
 	cfg, err := r.Config()
 	if err != nil {
 		t.Fatal(err)
@@ -414,7 +414,7 @@ func TestConfigReadsGitSyntax(t *testing.T) {
 	if cfg.UserName != "Jane  Doe" || cfg.UserEmail != "j@e.com" {
 		t.Fatalf("got %q %q", cfg.UserName, cfg.UserEmail)
 	}
-	for _, bad := range []string{"[core]\n\trepositoryformatversion = \"0\n", "[core]\n\tnot a key\n\trepositoryformatversion = 0\n", "[core] junk\n\trepositoryformatversion = 0\n"} {
+	for _, bad := range []string{"[core]\n\trepositoryformatversion = \"0\n", "[core]\n\tnot a key\n\trepositoryformatversion = 0\n", "[core] junk\n\trepositoryformatversion = 0\n", "[core]\n\trepositoryformatversion = 0\n[user]\n\tname\n"} {
 		write(bad)
 		if _, err := r.Config(); err == nil {
 			t.Errorf("accepted %q", bad)

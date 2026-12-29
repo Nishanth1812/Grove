@@ -204,7 +204,7 @@ func parseConfig(data []byte) (Config, error) {
 		}
 
 		if line[0] == '[' {
-			end := strings.LastIndexByte(line, ']')
+			end := closingBracket(line)
 			after := strings.TrimSpace(line[end+1:])
 			if end < 0 || (after != "" && after[0] != '#' && after[0] != ';') {
 				return Config{}, fmt.Errorf("config line %d: bad section header", lineNum)
@@ -229,6 +229,9 @@ func parseConfig(data []byte) (Config, error) {
 		key = strings.ToLower(strings.TrimSpace(key))
 		if !validKey(key) {
 			return Config{}, fmt.Errorf("config line %d: expected key = value", lineNum)
+		}
+		if !ok && section == "user" && (key == "name" || key == "email") {
+			return Config{}, fmt.Errorf("config line %d: user.%s needs a value", lineNum, key)
 		}
 		val, err := configValue(val)
 		if err != nil {
@@ -260,6 +263,23 @@ func parseConfig(data []byte) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// closingBracket finds the ] ending a section header, past any quoted name and
+// before any comment, or returns -1.
+func closingBracket(line string) int {
+	quoted := false
+	for i := 1; i < len(line); i++ {
+		switch {
+		case line[i] == '\\':
+			i++
+		case line[i] == '"':
+			quoted = !quoted
+		case line[i] == ']' && !quoted:
+			return i
+		}
+	}
+	return -1
 }
 
 func validKey(key string) bool {
