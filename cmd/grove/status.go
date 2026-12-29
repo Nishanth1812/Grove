@@ -90,7 +90,7 @@ func printStatus(c *cli, head refs.Head, st worktree.Status) {
 	}
 
 	group := func(title string, side func(worktree.Change) byte) {
-		words := map[byte]string{'A': "new:", 'M': "modified:", 'D': "deleted:"}
+		words := map[byte]string{'A': "new:", 'M': "modified:", 'D': "deleted:", 'T': "typechange: "}
 		for _, change := range st.Changes {
 			if word, ok := words[side(change)]; ok {
 				if title != "" {

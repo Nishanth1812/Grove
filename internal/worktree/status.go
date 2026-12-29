@@ -69,7 +69,9 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 		}
 		if inList {
 			f, found := onDisk[path]
-			if !found {
+			if !found && becameSpecial(top, path) {
+				c.Unstaged = 'T' // add keeps it, so it is not gone
+			} else if !found {
 				c.Unstaged = 'D'
 			} else if differs, err := changed(top, f, e); err != nil {
 				return Status{}, err
@@ -82,6 +84,13 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 		}
 	}
 	return st, nil
+}
+
+// becameSpecial reports whether a link or a special file now has the name of a
+// listed file.
+func becameSpecial(top, path string) bool {
+	_, info, err := Locate(top, filepath.Join(top, filepath.FromSlash(path)))
+	return err == nil && info != nil && !info.Mode().IsRegular() && !info.IsDir()
 }
 
 func byPath(entries []index.Entry) map[string]index.Entry {

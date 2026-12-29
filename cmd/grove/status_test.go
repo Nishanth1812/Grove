@@ -247,3 +247,20 @@ func TestStatusReadsIgnoreSetsAndSpacesAsGit(t *testing.T) {
 		}
 	}
 }
+
+// add keeps what was staged for such a file, so it is not reported as deleted.
+func TestStatusOfAFileThatBecameALink(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("a", []byte("a"))
+	commitAll(e, "one")
+	if err := os.Remove(filepath.Join(e.Dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	linkFolder(t, t.TempDir(), filepath.Join(e.Dir, "a"))
+	if got := e.MustRunGrove("status", "--short").Stdout; got != " T a\n" {
+		t.Errorf("short status %q", got)
+	}
+	if got := output(e, "status"); !strings.Contains(got, "typechange:") {
+		t.Errorf("status:\n%s", got)
+	}
+}
