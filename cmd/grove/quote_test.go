@@ -48,4 +48,9 @@ func TestListingsQuoteSpecialNames(t *testing.T) {
 	p.write("q\"q", "1")
 	p.add(".")
 	p.sameList()
+	tree := output(p.grove, "write-tree")
+	p.git.MustRunGit("write-tree")
+	if g, w := p.grove.MustRunGrove("ls-tree", tree).Stdout, p.git.MustRunGit("ls-tree", tree).Stdout; g != w {
+		t.Errorf("ls-tree = %q, git %q", g, w)
+	}
 }
