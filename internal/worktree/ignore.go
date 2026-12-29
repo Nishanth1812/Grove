@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -110,54 +109,82 @@ func trimSpaces(line string) string {
 // compile turns a name pattern into a regular expression. Matching it without
 // letter case, as Git does on Windows and macOS, then works for [ ] sets too.
 func compile(glob string) (*regexp.Regexp, error) {
-	if _, err := path.Match(glob, ""); err != nil {
-		return nil, err
-	}
 	expr := "(?s)^"
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		expr = "(?is)^"
 	}
-	inSet := false
 	for i := 0; i < len(glob); i++ {
-		c := glob[i : i+1] // bytes of a longer character pass through unchanged
-		switch {
-		case c == `\` && i+1 < len(glob):
-			i++
-			if c = glob[i : i+1]; c == "-" {
-				expr += `\-` // QuoteMeta leaves it, but in a set it means a range
-			} else {
-				expr += regexp.QuoteMeta(c)
+		switch c := glob[i : i+1]; c { // bytes of a longer character pass through unchanged
+		case `\`:
+			if i++; i == len(glob) {
+				return nil, errors.New("nothing after the backslash")
 			}
-		case inSet:
-			// A named class such as [:digit:] is the same in Go's syntax.
-			if strings.HasPrefix(glob[i:], "[:") {
-				if end := strings.Index(glob[i:], ":]"); end > 0 {
-					expr += glob[i : i+end+2]
-					i += end + 1
-					continue
-				}
+			expr += literal(glob[i : i+1])
+		case "[":
+			set, end, err := compileSet(glob, i)
+			if err != nil {
+				return nil, err
 			}
-			inSet = c != "]"
-			if c == "-" || c == "]" {
-				expr += c
-			} else {
-				expr += regexp.QuoteMeta(c)
-			}
-		case c == "[":
-			inSet = true
-			expr += c
-			// Git writes "not these" as [!...] or [^...].
-			if strings.HasPrefix(glob[i+1:], "^") || strings.HasPrefix(glob[i+1:], "!") {
-				i++
-				expr += "^"
-			}
-		case c == "*":
+			expr, i = expr+set, end
+		case "*":
 			expr += ".*"
-		case c == "?":
+		case "?":
 			expr += "."
 		default:
-			expr += regexp.QuoteMeta(c)
+			expr += literal(c)
 		}
 	}
 	return regexp.Compile(expr + "$")
+}
+
+// literal matches one byte of a name. QuoteMeta leaves "-", which in a set
+// would mean a range.
+func literal(c string) string {
+	if c == "-" {
+		return `\-`
+	}
+	return regexp.QuoteMeta(c)
+}
+
+// compileSet turns the [ ] set opening at glob[i] into Go's syntax, reading it
+// as Git does, and returns where it ends.
+func compileSet(glob string, i int) (string, int, error) {
+	expr := "["
+	i++
+	// Git writes "not these" as [!...] or [^...].
+	if i < len(glob) && (glob[i] == '!' || glob[i] == '^') {
+		expr += "^"
+		i++
+	}
+	ranged := false // the item before can start a range
+	for first := true; i < len(glob); i, first = i+1, false {
+		switch c := glob[i]; {
+		case c == ']' && !first: // a ] right at the start is one of the set
+			return expr + "]", i, nil
+		case c == '-' && ranged && i+1 < len(glob) && glob[i+1] != ']':
+			if i++; glob[i] == '\\' && i+1 < len(glob) {
+				i++
+			}
+			expr += "-" + literal(glob[i:i+1])
+			ranged = false
+			continue
+		case c == '[' && strings.HasPrefix(glob[i+1:], ":"):
+			// A named class such as [:digit:] is the same in Go's syntax.
+			// Without the closing ":]" the [ is only itself.
+			if end := strings.IndexByte(glob[i+2:], ']'); end > 0 && glob[i+1+end] == ':' {
+				expr += glob[i : i+3+end]
+				i += 2 + end
+				ranged = false
+				continue
+			}
+			expr += `\[`
+		case c == '\\' && i+1 < len(glob):
+			i++
+			expr += literal(glob[i : i+1])
+		default:
+			expr += literal(glob[i : i+1])
+		}
+		ranged = true
+	}
+	return "", 0, errors.New("[ without ]")
 }

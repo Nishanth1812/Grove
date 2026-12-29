@@ -227,13 +227,13 @@ func TestStatusErrorsAndWarnings(t *testing.T) {
 
 func TestStatusReadsIgnoreSetsAndSpacesAsGit(t *testing.T) {
 	p := newPair(t)
-	for _, name := range []string{"a", "b", "5", "x", "keep "} {
+	for _, name := range []string{"a", "b", "5", "x", "keep ", "[", "[a", "]", "-", "z"} {
 		if runtime.GOOS == "windows" && strings.HasSuffix(name, " ") {
 			continue
 		}
 		p.write(name, "1")
 	}
-	for _, pattern := range []string{"[!a]", "[[:digit:]]", "[![:digit:]]", "keep\\ ", "a   "} {
+	for _, pattern := range []string{"[!a]", "[[:digit:]]", "[![:digit:]]", "keep\\ ", "a   ", "[[:]*", "[]a]", "[!]a]", "[a-z-0]", "[a[:b]c:]", "[\\]]", "[a-]", "[-a]"} {
 		p.grove.WriteFile(".groveignore", []byte(pattern+"\n"))
 		p.git.WriteFile(".gitignore", []byte(pattern+"\n"))
 		g := p.grove.MustRunGrove("status", "--short")
