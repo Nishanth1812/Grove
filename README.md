@@ -1,16 +1,12 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="Grove logo" width="96" height="96">
+  <img src="docs/brand/banner.png" width="100%" alt="Grove: a version control system in Go, built on Git's object format.">
 </p>
 
-<h1 align="center">Grove</h1>
+# Grove
 
-<p align="center">
-  A version control system in Go, built on Git's object format.
-</p>
+A version control system in Go, built on Git's object format. &middot; [Brand guide](docs/brand/README.md)
 
-<p align="center">
-  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;7 complete (repository init, blobs, trees, commits, branches, the staging area, and status).
-</p>
+**Status:** Active development &mdash; Phases 0&ndash;7 complete (repository init, blobs, trees, commits, branches, the staging area, and status).
 
 ---
 
