@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/repo"
@@ -19,10 +18,9 @@ func runRm(c *cli, args []string) error {
 	if len(args) < 2 || args[0] != "--cached" {
 		return errors.New(usage)
 	}
-	for _, arg := range args[1:] {
-		if arg == "" || strings.HasPrefix(arg, "-") {
-			return errors.New(usage)
-		}
+	paths, ok := pathArgs(args[1:])
+	if !ok {
+		return errors.New(usage)
 	}
 
 	r, err := repo.Open(c.cwd)
@@ -45,7 +43,7 @@ func runRm(c *cli, args []string) error {
 	}
 
 	remove := make(map[string]bool)
-	for _, arg := range args[1:] {
+	for _, arg := range paths {
 		full := c.resolvePath(arg)
 		rel, err := worktree.Rel(r.WorkTree, full)
 		if err != nil {

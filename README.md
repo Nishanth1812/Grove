@@ -60,7 +60,7 @@ Implemented commands so far:
 - `grove rev-parse <rev>` — turn `HEAD`, a branch name or a short ID into a full ID
 - `grove help [<command>]` — list commands or show usage for a command
 
-Only added files are committed. `.git` and `.grove` folders are never added, and links are skipped. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it.
+Only added files are committed. `.git` and `.grove` folders are never added, and links are skipped; a listed file that has since become a link keeps the version already staged. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it.
 
 ### Ignoring files
 
