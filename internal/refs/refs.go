@@ -119,6 +119,14 @@ func ReadBranch(r *repo.Repo, name string) (string, error) {
 
 // CreateBranch adds a branch at id. The caller holds the repository lock.
 func CreateBranch(r *repo.Repo, name, id string) error {
+	if err := CheckNewBranch(r, name); err != nil {
+		return err
+	}
+	return writeRef(r, branchPath(r, name), id)
+}
+
+// CheckNewBranch refuses a name that no new branch can have.
+func CheckNewBranch(r *repo.Repo, name string) error {
 	if err := ValidateBranchName(name); err != nil {
 		return err
 	}
@@ -131,7 +139,7 @@ func CreateBranch(r *repo.Repo, name, id string) error {
 	if info, err := os.Lstat(path); err == nil && (!info.IsDir() || removeEmptyDirs(path) != nil) {
 		return fmt.Errorf("%w: %s (or branches under %s/)", ErrBranchExists, name, name)
 	}
-	return writeRef(r, path, id)
+	return nil
 }
 
 // checkRefFolders requires every existing folder between .grove and path to be

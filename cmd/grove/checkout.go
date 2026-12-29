@@ -57,9 +57,9 @@ func runCheckout(c *cli, args []string) error {
 	if create {
 		return newBranch(c, r, head, name)
 	}
-	if name == head.Branch || name == "HEAD" {
+	if head.ID != "" && (name == head.Branch || name == "HEAD") {
 		if head.Branch == "" {
-			fmt.Fprintf(c.stdout, "HEAD is already at %s\n", head.ID[:min(7, len(head.ID))])
+			fmt.Fprintf(c.stdout, "HEAD is already at %s\n", head.ID[:7])
 		} else {
 			fmt.Fprintf(c.stdout, "Already on '%s'\n", head.Branch)
 		}
@@ -97,10 +97,11 @@ func arrive(c *cli, r *repo.Repo, target refs.Head) error {
 // changes, so what is not committed yet stays. Before the first commit there
 // is nothing to add; HEAD just names the branch to commit on.
 func newBranch(c *cli, r *repo.Repo, head refs.Head, name string) error {
-	if err := refs.ValidateBranchName(name); err != nil {
-		return err
-	}
-	if head.ID != "" {
+	if head.ID == "" {
+		if err := refs.CheckNewBranch(r, name); err != nil {
+			return err
+		}
+	} else {
 		if _, err := readCommit(r, head.ID); err != nil {
 			return err
 		}

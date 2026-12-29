@@ -369,3 +369,29 @@ func TestCheckoutLeavesTheFolderGitWould(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckoutBeforeTheFirstCommit(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("a", []byte("1"))
+	first := commitAll(e, "one")
+	e.MustRunGrove("branch", "other")
+	// HEAD names a branch with no commit, while others have one.
+	e.WriteFile(".grove/HEAD", []byte("ref: refs/heads/unborn\n"))
+	for _, args := range [][]string{{"checkout", "unborn"}, {"checkout", "HEAD"}, {"checkout", "-b", "other"}, {"checkout", "-b", "main/sub"}} {
+		if res := e.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
+			t.Errorf("grove %q: exit=%d stdout=%q", args, res.ExitCode, res.Stdout)
+		}
+		if got := string(e.ReadFile(".grove/HEAD")); got != "ref: refs/heads/unborn\n" {
+			t.Fatalf("grove %q left HEAD = %q", args, got)
+		}
+	}
+	if got := output(e, "rev-parse", "other"); got != first {
+		t.Fatalf("other = %s", got)
+	}
+}
+
+func TestCheckoutDoesNotNeedTheIgnoreFile(t *testing.T) {
+	e := twoBranches(t)
+	e.WriteFile(".groveignore", []byte{0xff, 0xfe, 0})
+	e.MustRunGrove("checkout", "other")
+}
