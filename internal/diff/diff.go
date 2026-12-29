@@ -2,7 +2,13 @@
 // line.
 package diff
 
-import "strings"
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+)
 
 // Line is one line of a comparison: ' ' for kept, '-' for removed or '+' for
 // added. Text keeps its newline, so that a missing one shows.
@@ -202,4 +208,64 @@ func slideDown(lines []int, changed []bool) {
 		}
 		start = end
 	}
+}
+
+// context is how many unchanged lines are shown around a change.
+const context = 3
+
+// Hunks writes the changed parts of a comparison as Git does: each group of
+// changes under a line saying where it is in both files. It writes nothing for
+// files that are the same.
+func Hunks(w io.Writer, lines []Line) error {
+	var out bytes.Buffer
+	old, new := 0, 0 // lines of each file before lines[done]
+	done := 0
+	for start := 0; start < len(lines); start++ {
+		if lines[start].Op == ' ' {
+			continue
+		}
+		// Take in every later change that is near enough to share context.
+		last := start
+		for i := start + 1; i < len(lines) && i-last <= 2*context+1; i++ {
+			if lines[i].Op != ' ' {
+				last = i
+			}
+		}
+		from, to := max(start-context, 0), min(last+context+1, len(lines))
+		for ; done < from; done++ {
+			old, new = old+1, new+1 // only unchanged lines lie between hunks
+		}
+		var removed, added int
+		for _, l := range lines[from:to] {
+			if l.Op != '+' {
+				removed++
+			}
+			if l.Op != '-' {
+				added++
+			}
+		}
+		fmt.Fprintf(&out, "@@ -%s +%s @@\n", span(old, removed), span(new, added))
+		for _, l := range lines[from:to] {
+			out.WriteByte(l.Op)
+			out.WriteString(l.Text)
+			if !strings.HasSuffix(l.Text, "\n") {
+				out.WriteString("\n\\ No newline at end of file\n")
+			}
+		}
+		old, new, done = old+removed, new+added, to
+		start = to - 1
+	}
+	_, err := w.Write(out.Bytes())
+	return err
+}
+
+// span names count lines that follow the first before lines, as "start,count".
+func span(before, count int) string {
+	switch count {
+	case 0:
+		return fmt.Sprintf("%d,0", before) // the line it comes after
+	case 1:
+		return strconv.Itoa(before + 1)
+	}
+	return fmt.Sprintf("%d,%d", before+1, count)
 }
