@@ -1,0 +1,185 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/merge"
+	"github.com/Nishanth1812/grove/internal/refs"
+	"github.com/Nishanth1812/grove/internal/repo"
+	"github.com/Nishanth1812/grove/internal/worktree"
+)
+
+// runStatus only reads, so it takes no lock.
+func runStatus(c *cli, args []string) error {
+	short := len(args) == 1 && args[0] == "--short"
+	if len(args) > 0 && !short {
+		return fmt.Errorf("usage: grove status [--short]")
+	}
+
+	r, err := repo.Open(c.cwd)
+	if err != nil {
+		return err
+	}
+	head, err := refs.ReadHead(r)
+	if err != nil {
+		return err
+	}
+	var committed []index.Entry
+	if head.ID != "" {
+		commit, err := readCommit(r, head.ID)
+		if err != nil {
+			return err
+		}
+		if committed, err = index.ReadTree(r.Path("objects"), commit.Tree); err != nil {
+			return err
+		}
+	}
+	entries, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	ignore, err := worktree.ReadIgnore(r.WorkTree, c.stderr)
+	if err != nil {
+		return err
+	}
+	st, err := worktree.Compare(r.WorkTree, committed, entries, ignore, c.stderr)
+	if err != nil {
+		return err
+	}
+
+	pending, err := refs.PendingSwitch(r)
+	if err != nil {
+		return err
+	}
+	m, merging, err := refs.ReadMerge(r)
+	if err != nil {
+		return err
+	}
+	merging = merging && m.Ours == head.ID
+	var conflicts []merge.Conflict
+	if merging {
+		if conflicts, err = refs.ReadConflicts(r); err != nil {
+			return err
+		}
+	}
+	// Kept out of --short output, which scripts read.
+	out := c.stdout
+	if short {
+		out = c.stderr
+	}
+	switch {
+	case pending != "" && pending != head.ID && merging:
+		fmt.Fprintf(out, "A merge was cut short: run grove merge %s to finish it, or grove merge --abort.\n", m.Name)
+	case pending != "" && pending != head.ID:
+		fmt.Fprintf(out, "A switch to %s is unfinished: %s.\n", pending[:7], howToFinish(head))
+	case merging && len(conflicts) > 0:
+		fmt.Fprintf(out, "You are merging %s and have conflicts: fix them, grove add the files, then grove commit.\n", m.Name)
+	case merging:
+		fmt.Fprintf(out, "All conflicts are fixed but you are still merging %s: run grove commit.\n", m.Name)
+	}
+
+	if short {
+		printShortStatus(c, withConflicts(st, conflicts))
+	} else {
+		printStatus(c, head, st, conflicts)
+	}
+	return nil
+}
+
+// withConflicts shows each path in conflict under its code, as Git does.
+func withConflicts(st worktree.Status, conflicts []merge.Conflict) worktree.Status {
+	codes := make(map[string]string, len(conflicts))
+	for _, k := range conflicts {
+		codes[k.Path] = k.Code
+	}
+	st.Changes = slices.DeleteFunc(st.Changes, func(c worktree.Change) bool { return codes[c.Path] != "" })
+	for _, k := range conflicts {
+		st.Changes = append(st.Changes, worktree.Change{Path: k.Path, Staged: k.Code[0], Unstaged: k.Code[1]})
+	}
+	slices.SortFunc(st.Changes, func(a, b worktree.Change) int { return strings.Compare(a.Path, b.Path) })
+	return st
+}
+
+// printShortStatus writes the layout of "git status --porcelain".
+func printShortStatus(c *cli, st worktree.Status) {
+	for _, change := range st.Changes {
+		fmt.Fprintf(c.stdout, "%c%c %s\n", change.Staged, change.Unstaged, quotePath(change.Path, true))
+	}
+	for _, path := range st.Untracked {
+		fmt.Fprintf(c.stdout, "?? %s\n", quotePath(path, true))
+	}
+}
+
+func printStatus(c *cli, head refs.Head, st worktree.Status, conflicts []merge.Conflict) {
+	if head.Branch == "" {
+		fmt.Fprintf(c.stdout, "HEAD detached at %s\n", head.ID[:7])
+	} else {
+		fmt.Fprintf(c.stdout, "On branch %s\n", head.Branch)
+	}
+	if head.ID == "" {
+		fmt.Fprint(c.stdout, "\nNo commits yet\n")
+	}
+
+	unmerged := make(map[string]bool, len(conflicts))
+	if len(conflicts) > 0 {
+		words := map[string]string{"UU": "both modified:", "AA": "both added:", "DU": "deleted by us:", "UD": "deleted by them:"}
+		fmt.Fprint(c.stdout, "\nUnmerged paths:\n")
+		for _, k := range conflicts {
+			unmerged[k.Path] = true
+			fmt.Fprintf(c.stdout, "\t%-17s%s\n", words[k.Code], quotePath(k.Path, false))
+		}
+	}
+	group := func(title string, side func(worktree.Change) byte) {
+		words := map[byte]string{'A': "new:", 'M': "modified:", 'D': "deleted:", 'T': "typechange: "}
+		for _, change := range st.Changes {
+			if word, ok := words[side(change)]; ok && !unmerged[change.Path] {
+				if title != "" {
+					fmt.Fprintf(c.stdout, "\n%s:\n", title)
+					title = ""
+				}
+				fmt.Fprintf(c.stdout, "\t%-10s%s\n", word, quotePath(change.Path, false))
+			}
+		}
+	}
+	group("Changes to be committed", func(change worktree.Change) byte { return change.Staged })
+	group("Changes not staged for commit", func(change worktree.Change) byte { return change.Unstaged })
+	if len(st.Untracked) > 0 {
+		fmt.Fprint(c.stdout, "\nUntracked files:\n")
+		for _, path := range st.Untracked {
+			fmt.Fprintf(c.stdout, "\t%s\n", quotePath(path, false))
+		}
+	}
+
+	if len(st.Changes) == 0 && len(st.Untracked) == 0 && len(conflicts) == 0 {
+		fmt.Fprint(c.stdout, "\nnothing to commit, working tree clean\n")
+	}
+}
+
+// quotePath writes a path as Git does with core.quotepath off, so that each line
+// holds one file. The porcelain layout also quotes names with spaces.
+func quotePath(path string, quoteSpaces bool) string {
+	awkward := func(r rune) bool {
+		return r < ' ' || r == 0x7f || r == '"' || r == '\\' || (quoteSpaces && r == ' ')
+	}
+	if !strings.ContainsFunc(path, awkward) {
+		return path
+	}
+	const named = "\a\b\t\n\v\f\r" // the control characters with letter escapes
+	out := []byte{'"'}
+	for i := range len(path) {
+		switch b := path[i]; {
+		case b == '"' || b == '\\':
+			out = append(out, '\\', b)
+		case strings.IndexByte(named, b) >= 0:
+			out = append(out, '\\', "abtnvfr"[strings.IndexByte(named, b)])
+		case b < ' ' || b == 0x7f:
+			out = fmt.Appendf(out, "\\%03o", b)
+		default:
+			out = append(out, b)
+		}
+	}
+	return string(append(out, '"'))
+}

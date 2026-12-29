@@ -1,60 +1,81 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="Grove logo" width="96" height="96">
+  <img src="assets/brand/banner.png" width="100%" alt="Grove: a version control system in Go, built on Git's object format.">
 </p>
 
-<h1 align="center">Grove</h1>
+# Grove
 
-<p align="center">
-  A version control system in Go, built on Git's object format.
-</p>
+Grove is a small version control system written in Go. It keeps the history of a folder on your own computer, much as Git does, and stores it in Git's object format.
 
-<p align="center">
-  <strong>Status:</strong> Early development &mdash; nothing runs yet.
-</p>
+> **This is an early release.** The core works and is tested on Windows, Linux and macOS, but there is no undo yet. Don't let Grove hold the only copy of work you can't afford to lose.
 
----
+Your history lives in a `.grove/` folder. Blobs, trees, commits and refs are laid out exactly as Git lays them out, and the tests check that against real Git. I'm building Grove to learn: first Git's core, then safer everyday behaviour on top of it.
 
-## Why Grove
+[How to use it](USAGE.md) &middot; [Using it from scripts and agents](USAGE.md#scripts-and-agents) &middot; [Brand guide](assets/brand/README.md)
 
-Grove is a local version control system (`grove`, stored in `.grove/`) written from scratch using only the Go standard library.
+## Install
 
-It stores blobs, trees, commits, and refs in Git's exact on-disk format so real Git can inspect and verify Grove's repositories at every stage. Once the core works, Grove adds everyday safety and ergonomics that Git does not include out of the box—starting with universal command undo and JSON-aware merges.
+You need [Go](https://go.dev/dl/) 1.25.5 or newer.
 
-## Design goals
+```bash
+go install github.com/Nishanth1812/grove/cmd/grove@latest
+grove version
+```
 
-- **Git-compatible storage:** Objects use Git's exact header, zlib compression, and SHA-1 hashing, checked against real `git` in automated tests.
-- **Zero dependencies:** Written in Go using only the standard library, compiling to a single binary.
-- **Safe by default:** Atomic, locked writes so interrupted operations leave the repository readable and recoverable; strict path validation against untrusted repository trees.
-- **Cross-platform:** Targets Windows, Linux, and macOS without silently altering file contents or line endings.
+This puts `grove` in `$(go env GOPATH)/bin`, so make sure that folder is on your `PATH`. There are no prebuilt downloads yet.
 
-## Planned features beyond Git's core
+You can also build it from a clone:
 
-- **Universal undo (`grove undo` / `grove redo`):** Records before/after repository and working-tree state for every mutating command, allowing recovery even from operations like `merge --abort`.
-- **JSON-aware merge:** Performs a key-level three-way merge on `.json` files while preserving formatting and key order, resolving non-overlapping key additions without false conflicts. *(This intentionally differs from Git's line-based merge.)*
-- **Friendlier daily workflow:** Non-destructive `merge --preview`, warnings when staging likely secrets or oversized files, actionable error messages, and `--json` output for `status` and `log`.
+```bash
+git clone https://github.com/Nishanth1812/Grove.git
+cd Grove
+go build ./cmd/grove
+```
 
-## Roadmap
+## Quick start
 
-### Core VCS
+Make a folder and turn it into a Grove repository:
 
-- [ ] **Phase 0:** CLI entry point, command dispatch, and shared Git-comparison test harness
-- [ ] **Phase 1:** Repository initialization (`grove init`) and discovery
-- [ ] **Phase 2:** Content-addressed blobs (`hash-object`, `cat-file`)
-- [ ] **Phase 3:** Directory snapshots and trees (`write-tree`, `ls-tree`)
-- [ ] **Phase 4:** Commits and history (`commit-tree`, `log`)
-- [ ] **Phase 5:** Branches, `HEAD`, `rev-parse`, and repository locking
-- [ ] **Phase 6:** Staging area (`add`, `rm --cached`, `ls-files --stage`)
-- [ ] **Phase 7:** Working tree status (`status`, `status --short`) and `.groveignore`
-- [ ] **Phase 8:** Crash-safe branch switching (`checkout`, `checkout -b`)
-- [ ] **Phase 9:** Unified diff (`diff`, `diff --staged`, commit-to-commit)
-- [ ] **Phase 10:** Three-way merge, `merge-base`, `diff3` conflict markers, and `merge --abort`
+```bash
+mkdir demo
+cd demo
+grove init
+```
 
-### Storage & beyond Git
+Tell Grove who you are by adding this to `.grove/config`. If you skip it, your commits are signed `Grove User`.
 
-- [ ] **Phase 11 (Optional):** Packfiles and `packed-refs` (`gc`)
-- [ ] **Phase 12:** Operation log with `undo` and `redo`
-- [ ] **Phase 13:** Everyday improvements (`merge --preview`, secret/size warnings, `--json`, benchmarked parallel hashing)
-- [ ] **Phase 14:** Formatting-preserving JSON-aware merge
+```
+[user]
+	name = Your Name
+	email = you@example.com
+```
+
+Then save some work, try an idea on a branch and merge it back:
+
+```bash
+echo "hello" > notes.txt
+grove add notes.txt
+grove commit -m "First commit"
+
+grove checkout -b idea          # start a branch
+echo "an idea" >> notes.txt
+grove diff                      # see what changed
+grove add .
+grove commit -m "Try an idea"
+
+grove checkout main
+grove merge idea                # bring the idea back
+grove log
+```
+
+## What Grove can't do yet
+
+- **Work with other computers.** There is no clone, push, pull or fetch.
+- **Undo.** There is no `reset`, `revert` or `restore`, so you can't discard a change or take back a commit.
+- **Delete or rename a branch.** There are no tags or stash either.
+- **Open a Git repository.** Grove reads and writes `.grove/`, never `.git/`.
+- **Follow renames.** A moved file shows up as one deleted file and one new file, in `status`, `diff` and `merge`.
+- **Pack old history.** Every version of a file is stored whole (compressed), so large histories take up space.
+- **Track links.** Grove skips them. If a tracked file turns into a link, the version you staged earlier is kept.
 
 ## License
 

@@ -1,0 +1,207 @@
+package index_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/object"
+)
+
+const id = "ce013625030ba8dba906f756967f9e9ca394464a"
+
+func TestWriteThenReadKeepsEveryFieldSortedByPath(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "grove-index")
+	entries := []index.Entry{
+		{Mode: object.ModeExec, ID: id, Size: 6, MTime: 1700000000123456789, Path: "foo/run.sh"},
+		{Mode: object.ModeFile, ID: id, Path: "foo.txt"},
+		{Mode: object.ModeFile, ID: id, Size: 1, MTime: -1, Path: "a \"b\"\nc é"},
+	}
+
+	if err := index.Write(file, entries); err != nil {
+		t.Fatal(err)
+	}
+	got, err := index.Read(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []index.Entry{entries[2], entries[1], entries[0]}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "grove-index 1\n") || strings.Count(string(data), "\n") != 4 {
+		t.Fatalf("want a version line and one line per file:\n%s", data)
+	}
+}
+
+func TestReadMissingList(t *testing.T) {
+	_, err := index.Read(filepath.Join(t.TempDir(), "grove-index"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want not-exist", err)
+	}
+}
+
+func TestEmptyList(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "grove-index")
+	if err := index.Write(file, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := index.Read(file); err != nil || len(got) != 0 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+func TestReadRefusesDamagedOrUnsafeLists(t *testing.T) {
+	line := func(path string) string { return "100644 " + id + " 6 0 \"" + path + "\"\n" }
+	cases := map[string]string{
+		"empty file":          "",
+		"no version":          line("a"),
+		"newer version":       "grove-index 2\n" + line("a"),
+		"cut off":             "grove-index 1\n100644 " + id + " 6 0 \"a\"",
+		"missing field":       "grove-index 1\n100644 " + id + " 6 \"a\"\n",
+		"folder mode":         "grove-index 1\n40000 " + id + " 6 0 \"a\"\n",
+		"short ID":            "grove-index 1\n100644 ce01 6 0 \"a\"\n",
+		"uppercase ID":        "grove-index 1\n100644 " + strings.ToUpper(id) + " 6 0 \"a\"\n",
+		"negative size":       "grove-index 1\n100644 " + id + " -1 0 \"a\"\n",
+		"bad time":            "grove-index 1\n100644 " + id + " 6 now \"a\"\n",
+		"unquoted path":       "grove-index 1\n100644 " + id + " 6 0 a\n",
+		"parent folder":       "grove-index 1\n" + line("../a"),
+		"absolute path":       "grove-index 1\n" + line("/etc/passwd"),
+		"empty part":          "grove-index 1\n" + line("a//b"),
+		"inside .grove":       "grove-index 1\n" + line(".grove/HEAD"),
+		"inside .git":         "grove-index 1\n" + line("a/.GIT/config"),
+		"backslash":           "grove-index 1\n" + line(`a\\b`),
+		"same path twice":     "grove-index 1\n" + line("a") + line("a"),
+		"out of order":        "grove-index 1\n" + line("b") + line("a"),
+		"file is also folder": "grove-index 1\n" + line("a") + line("a.txt") + line("a/b"),
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "grove-index")
+			if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := index.Read(file); err == nil || errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("accepted %q: %+v, %v", content, got, err)
+			}
+		})
+	}
+}
+
+func TestFailedWriteKeepsTheOldList(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "grove-index")
+	old := []index.Entry{{Mode: object.ModeFile, ID: id, Path: "a"}}
+	if err := index.Write(file, old); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range [][]index.Entry{
+		{{Mode: object.ModeFile, ID: id, Path: "../a"}},
+		{{Mode: object.ModeFile, ID: id, Path: "a"}, {Mode: object.ModeFile, ID: id, Path: "a"}},
+		{{Mode: object.ModeFile, ID: "nope", Path: "b"}},
+	} {
+		if err := index.Write(file, bad); err == nil {
+			t.Fatalf("wrote %+v", bad)
+		}
+	}
+	got, err := index.Read(file)
+	if err != nil || !slices.Equal(got, old) {
+		t.Fatalf("old list changed: %+v, %v", got, err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Fatalf("temporary files left behind: %v", left)
+	}
+}
+
+func TestWriteTreeAndReadTreeRoundTrip(t *testing.T) {
+	objects := t.TempDir()
+	blob, err := object.Write(objects, object.TypeBlob, []byte("hello\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "a.b" sorts between "a" the folder's name and "a/" its contents.
+	entries := []index.Entry{
+		{Mode: object.ModeFile, ID: blob, Path: "a.b"},
+		{Mode: object.ModeExec, ID: blob, Path: "a/b/c"},
+		{Mode: object.ModeFile, ID: blob, Path: "a/d"},
+		{Mode: object.ModeFile, ID: blob, Path: "a0"},
+	}
+	tree, err := index.WriteTree(objects, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := index.ReadTree(objects, tree)
+	if err != nil || !slices.Equal(got, entries) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+
+	empty, err := index.WriteTree(objects, nil)
+	if err != nil || empty != "4b825dc642cb6eb9a060e54bf8d69288fbee4904" {
+		t.Fatalf("empty list gave %q, %v", empty, err)
+	}
+	if _, err := index.ReadTree(objects, blob); err == nil {
+		t.Fatal("read a blob as a tree")
+	}
+}
+
+func TestWriteTreeRefusesAMissingBlob(t *testing.T) {
+	_, err := index.WriteTree(t.TempDir(), []index.Entry{{Mode: object.ModeFile, ID: id, Path: "a/b"}})
+	if err == nil || !strings.Contains(err.Error(), "a/b") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReadRefusesALinkedList(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("hunter2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "grove-index")
+	if err := os.Symlink(secret, file); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	_, err := index.Read(file)
+	if err == nil || errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A file changed in the same instant the list was written can keep its size and
+// time, so such a time must not be trusted, even after a later rewrite.
+func TestReadForgetsTimesThatAreNotOlderThanTheList(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "grove-index")
+	listTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	entries := []index.Entry{
+		{Mode: object.ModeFile, ID: id, Size: 1, MTime: listTime.Add(-time.Second).UnixNano(), Path: "older"},
+		{Mode: object.ModeFile, ID: id, Size: 1, MTime: listTime.UnixNano(), Path: "same"},
+		{Mode: object.ModeFile, ID: id, Size: 1, MTime: listTime.Add(time.Second).UnixNano(), Path: "younger"},
+	}
+	if err := index.Write(file, entries); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(file, listTime, listTime); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := index.Read(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].MTime != entries[0].MTime || got[1].MTime != 0 || got[2].MTime != 0 {
+		t.Fatalf("got %+v", got)
+	}
+	if got[1].Size != 1 {
+		t.Fatalf("size lost: %+v", got[1])
+	}
+}

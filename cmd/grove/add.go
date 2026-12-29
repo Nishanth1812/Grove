@@ -1,0 +1,370 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/merge"
+	"github.com/Nishanth1812/grove/internal/object"
+	"github.com/Nishanth1812/grove/internal/refs"
+	"github.com/Nishanth1812/grove/internal/repo"
+	"github.com/Nishanth1812/grove/internal/worktree"
+)
+
+func runAdd(c *cli, args []string) error {
+	const usage = "usage: grove add <path>..."
+	args, ok := pathArgs(args)
+	if !ok {
+		return errors.New(usage)
+	}
+
+	r, err := repo.Open(c.cwd)
+	if err != nil {
+		return err
+	}
+	unlock, err := lockForChange(r)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	entries, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	ignore, err := worktree.ReadIgnore(r.WorkTree, c.stderr)
+	if err != nil {
+		return err
+	}
+	// Arguments may repeat or overlap, so deleted paths are looked up in the
+	// list as it was before any of them.
+	before := entries
+	paths := make([]string, len(before))
+	for i, e := range before {
+		paths[i] = e.Path
+	}
+	tracked := worktree.NewListed(paths)
+	listed := func(rel string) bool {
+		return slices.ContainsFunc(before, func(e index.Entry) bool { return under(e.Path, rel) })
+	}
+	// Every argument is checked before anything is stored, and the list is
+	// rebuilt once, however many there are.
+	var targets []target
+	var files []string
+	for _, arg := range args {
+		rel, info, err := worktree.Locate(r.WorkTree, c.resolvePath(arg))
+		if err != nil {
+			return err
+		}
+		if info != nil && ignore.Ignored(rel, info.IsDir()) && !tracked.Has(r.WorkTree, rel, info) {
+			return fmt.Errorf("%s is ignored by %s; remove or change that line to add it", arg, worktree.IgnoreFile)
+		}
+		switch {
+		case info == nil:
+			if !listed(rel) {
+				// The list may spell a folder as it was before a change of letter case.
+				typed, err := worktree.Rel(r.WorkTree, c.resolvePath(arg))
+				if err != nil {
+					return err
+				}
+				if rel = filepath.ToSlash(typed); !listed(rel) {
+					return fmt.Errorf("%s did not match any files", arg)
+				}
+			}
+		case info.IsDir():
+			found, err := worktree.Files(r.WorkTree, rel, ignore, tracked, c.stderr)
+			if err != nil {
+				return err
+			}
+			for _, f := range found {
+				files = append(files, f.Path)
+			}
+		case info.Mode().IsRegular():
+			files = append(files, rel)
+		default:
+			return fmt.Errorf("%s is not a regular file or folder", arg)
+		}
+		targets = append(targets, target{rel, info != nil, info != nil && info.IsDir()})
+	}
+	slices.Sort(files)
+	if entries, err = stage(r, entries, targets, slices.Compact(files)); err != nil {
+		return err
+	}
+	if err := index.Write(r.Path(index.FileName), entries); err != nil {
+		return err
+	}
+	return resolve(r, func(path string, fold func(string) string) bool {
+		// A link or special file in its place was left as it was staged, so
+		// nothing has been settled.
+		_, info, err := worktree.Locate(r.WorkTree, filepath.Join(r.WorkTree, filepath.FromSlash(path)))
+		if err != nil || (info != nil && !info.Mode().IsRegular() && !info.IsDir()) {
+			return false
+		}
+		return slices.ContainsFunc(targets, func(t target) bool { return under(fold(path), fold(t.rel)) })
+	})
+}
+
+// resolve takes the paths that done picks off the list of conflicts, once the
+// staging list holds what the user settled on. done is given each path, and a
+// function that levels letter case if the disk ignores it.
+func resolve(r *repo.Repo, done func(path string, fold func(string) string) bool) error {
+	conflicts, err := refs.ReadConflicts(r)
+	if err != nil || len(conflicts) == 0 {
+		return err
+	}
+	fold := func(s string) string { return s }
+	if worktree.FoldsCase(r.GroveDir) {
+		fold = strings.ToLower
+	}
+	return refs.WriteConflicts(r, slices.DeleteFunc(conflicts, func(k merge.Conflict) bool { return done(k.Path, fold) }))
+}
+
+// pathArgs returns the paths in args. Before "--" none may look like a flag.
+func pathArgs(args []string) ([]string, bool) {
+	paths := make([]string, 0, len(args))
+	for i, arg := range args {
+		if arg == "--" {
+			paths = append(paths, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(arg, "-") {
+			return nil, false
+		}
+		paths = append(paths, arg)
+	}
+	return paths, len(paths) > 0 && !slices.Contains(paths, "")
+}
+
+// target is one argument of add.
+type target struct {
+	rel    string
+	onDisk bool
+	isDir  bool
+}
+
+// stage replaces whatever was listed at or under the targets with files, storing
+// their blobs. If something is on disk at a target, listed files that are now
+// its parent folders go too.
+func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string) ([]index.Entry, error) {
+	rels := make(map[string]bool, len(targets))
+	parents := make(map[string]bool) // of targets that are on disk
+	for _, t := range targets {
+		rels[t.rel] = true
+		for i := range len(t.rel) {
+			if t.onDisk && t.rel[i] == '/' {
+				parents[t.rel[:i]] = true
+			}
+		}
+	}
+	full := func(rel string) string { return filepath.Join(r.WorkTree, filepath.FromSlash(rel)) }
+	// same reports whether two spellings open the same file or folder.
+	same := func(a, b string) bool {
+		x, errA := os.Lstat(full(a))
+		y, errB := os.Lstat(full(b))
+		return errA == nil && errB == nil && os.SameFile(x, y)
+	}
+	folders := make(map[string]string) // targets that are folders, by lower-case path
+	for _, t := range targets {
+		if t.isDir {
+			folders[strings.ToLower(t.rel)] = t.rel
+		}
+	}
+	// replaced reports whether path is a target or lies inside one, however the
+	// folder is spelled where the disk ignores letter case.
+	replaced := func(path string) bool {
+		if rels[""] || rels[path] {
+			return true
+		}
+		for i := range len(path) {
+			if path[i] != '/' {
+				continue
+			}
+			if dir, ok := folders[strings.ToLower(path[:i])]; rels[path[:i]] || ok && same(path[:i], dir) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// keeps reports whether path leads to a link or a special file, itself or at
+	// a folder on the way. Grove cannot store those, so what was staged stays
+	// rather than become a deletion. Nothing past a link is looked at.
+	keeps := func(path string) bool {
+		for i := range len(path) + 1 {
+			if i < len(path) && path[i] != '/' {
+				continue
+			}
+			info, err := os.Lstat(full(path[:i]))
+			if err != nil || info.Mode().IsRegular() {
+				return false
+			}
+			if !info.IsDir() {
+				return true
+			}
+		}
+		return false
+	}
+
+	old := make(map[string]index.Entry, len(entries))
+	folded := make(map[string]index.Entry, len(entries)) // by lower-case path
+	spellings := make(map[string]int, len(entries))      // listed paths per lower-case path
+	var kept []index.Entry
+	for _, e := range entries {
+		old[e.Path] = e
+		folded[strings.ToLower(e.Path)] = e
+		spellings[strings.ToLower(e.Path)]++
+		if parents[e.Path] {
+			continue
+		}
+		if replaced(e.Path) && !keeps(e.Path) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+
+	started := time.Now()
+	added := make(map[string]string, len(files)) // lower-case path to path
+	addedDirs := maps.Clone(folders)             // the same for their folders
+	exact := make(map[string]bool, len(files))
+	type stored struct {
+		info os.FileInfo
+		id   string
+		size int
+	}
+	done := make([]stored, len(files))
+	err := object.Each(len(files), func(i int) error {
+		f := files[i]
+		// Stat before reading, so a change made meanwhile shows up later.
+		info, err := os.Lstat(full(f))
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is no longer a regular file", f)
+		}
+		data, err := os.ReadFile(full(f))
+		if err != nil {
+			return err
+		}
+		id, err := object.Write(r.Path("objects"), object.TypeBlob, data)
+		if err != nil {
+			return fmt.Errorf("store %s: %w", f, err)
+		}
+		done[i] = stored{info, id, len(data)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range files {
+		info, id := done[i].info, done[i].id
+		mode := worktree.FileMode(info.Mode())
+		// Windows cannot tell whether a file is executable.
+		prev, ok := old[f]
+		if !ok {
+			prev, ok = folded[strings.ToLower(f)]
+			// With two spellings already listed, a third would make three
+			// files of one. Stage it as one of the two.
+			if spellings[strings.ToLower(f)] > 1 && same(prev.Path, f) {
+				f = prev.Path
+			}
+		}
+		if ok && runtime.GOOS == "windows" {
+			mode = prev.Mode
+		}
+		added[strings.ToLower(f)] = f
+		for i := range len(f) {
+			if f[i] == '/' {
+				addedDirs[strings.ToLower(f[:i])] = f[:i]
+			}
+		}
+		exact[f] = true
+		mtime := info.ModTime().UnixNano()
+		// Changed while this add ran: do not trust the time, read it again.
+		if !info.ModTime().Before(started) {
+			mtime = 0
+		}
+		kept = append(kept, index.Entry{Mode: mode, ID: id, Size: int64(done[i].size), MTime: mtime, Path: f})
+	}
+
+	// Two listed spellings that differ only in case are two files, even where the
+	// disk can hold only one. Keep the one that was not added.
+	for _, e := range entries {
+		f, ok := added[strings.ToLower(e.Path)]
+		if !ok || exact[e.Path] || !replaced(e.Path) || parents[e.Path] {
+			continue
+		}
+		if _, listed := old[f]; !listed {
+			continue
+		}
+		if keeps(e.Path) { // already kept above
+			continue
+		}
+		if info, err := os.Lstat(full(e.Path)); err == nil && info.Mode().IsRegular() {
+			kept = append(kept, e)
+		}
+	}
+
+	// shortcut: lists a folder once per renamed file, so it is slow right after
+	// a large folder changes letter case; cache the listings if that matters.
+	return slices.DeleteFunc(kept, func(e index.Entry) bool {
+		if exact[e.Path] {
+			return false
+		}
+		// Where case is ignored, an old spelling can name what is now a folder,
+		// or lie inside what is now a file. The list cannot hold both.
+		if dir, ok := addedDirs[strings.ToLower(e.Path)]; ok && same(e.Path, dir) {
+			return true
+		}
+		for i := range len(e.Path) {
+			if e.Path[i] != '/' {
+				continue
+			}
+			if f, ok := added[strings.ToLower(e.Path[:i])]; ok && same(e.Path[:i], f) {
+				return true
+			}
+		}
+		// The old spelling of a file whose name only changed letter case. If both
+		// spellings were already listed, they are two files and both stay.
+		f, ok := added[strings.ToLower(e.Path)]
+		if !ok {
+			return false
+		}
+		if _, listed := old[f]; listed {
+			return false
+		}
+		spelled, info, err := worktree.Locate(r.WorkTree, full(e.Path))
+		return err == nil && info != nil && spelled == f
+	}), nil
+}
+
+// under reports whether path is rel or lies inside it. "" holds everything.
+func under(path, rel string) bool {
+	return rel == "" || path == rel || strings.HasPrefix(path, rel+"/")
+}
+
+// loadIndex reads the staging list. A repository that has none yet gets the
+// files of its current commit, so that the next commit drops nothing.
+func loadIndex(r *repo.Repo) ([]index.Entry, error) {
+	entries, err := index.Read(r.Path(index.FileName))
+	if !errors.Is(err, os.ErrNotExist) {
+		return entries, err
+	}
+	head, err := refs.ReadHead(r)
+	if err != nil || head.ID == "" {
+		return nil, err
+	}
+	commit, err := readCommit(r, head.ID)
+	if err != nil {
+		return nil, err
+	}
+	return index.ReadTree(r.Path("objects"), commit.Tree)
+}

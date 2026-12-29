@@ -1,0 +1,10 @@
+# Compiled binaries
+/grove
+/grove.exe
+*.exe
+*.test
+*.out
+
+# Local docs and product plan
+docs/
+Grove_Plan.md

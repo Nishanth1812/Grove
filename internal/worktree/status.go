@@ -1,0 +1,136 @@
+package worktree
+
+import (
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+
+	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/object"
+)
+
+// Change says how one path differs: 'A' added, 'M' modified, 'D' deleted, or
+// ' ' for no difference.
+type Change struct {
+	Path     string
+	Staged   byte // the current commit against the staging list
+	Unstaged byte // the staging list against the folder
+}
+
+// Status is the difference between the current commit, the staging list and the
+// folder.
+type Status struct {
+	Changes   []Change // in path order
+	Untracked []string // in path order; a folder with nothing listed ends in "/"
+}
+
+// Compare works out the status of the project at top from the files of its
+// current commit and its staging list. It writes nothing.
+func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Writer) (Status, error) {
+	before, listedAt := byPath(committed), byPath(staged)
+	paths := make([]string, len(staged))
+	for i, e := range staged {
+		paths[i] = e.Path // in list order, so that the result never varies
+	}
+	listed := NewListed(paths)
+	files, err := Files(top, "", ig, listed, warn)
+	if err != nil {
+		return Status{}, err
+	}
+
+	var st Status
+	onDisk := make(map[string]File, len(files)) // by listed path
+	untracked := make(map[string]bool)
+	for _, f := range files {
+		if f.Listed != "" {
+			onDisk[f.Listed] = f
+		} else {
+			untracked[untrackedName(top, f.Path, listed)] = true
+		}
+	}
+	st.Untracked = slices.Sorted(maps.Keys(untracked))
+
+	either := maps.Clone(before)
+	maps.Copy(either, listedAt)
+	for _, path := range slices.Sorted(maps.Keys(either)) {
+		old, inCommit := before[path]
+		e, inList := listedAt[path]
+		c := Change{Path: path, Staged: ' ', Unstaged: ' '}
+		switch {
+		case !inCommit:
+			c.Staged = 'A'
+		case !inList:
+			c.Staged = 'D'
+		case old.Mode != e.Mode || old.ID != e.ID:
+			c.Staged = 'M'
+		}
+		if inList {
+			f, found := onDisk[path]
+			if !found && becameSpecial(top, path) {
+				c.Unstaged = 'T' // add keeps it, so it is not gone
+			} else if !found {
+				c.Unstaged = 'D'
+			} else if differs, err := changed(top, f, e); err != nil {
+				return Status{}, err
+			} else if differs {
+				c.Unstaged = 'M'
+			}
+		}
+		if c.Staged != ' ' || c.Unstaged != ' ' {
+			st.Changes = append(st.Changes, c)
+		}
+	}
+	return st, nil
+}
+
+// becameSpecial reports whether a link or a special file now has the name of a
+// listed file.
+func becameSpecial(top, path string) bool {
+	_, info, err := Locate(top, filepath.Join(top, filepath.FromSlash(path)))
+	return err == nil && info != nil && !info.Mode().IsRegular() && !info.IsDir()
+}
+
+func byPath(entries []index.Entry) map[string]index.Entry {
+	m := make(map[string]index.Entry, len(entries))
+	for _, e := range entries {
+		m[e.Path] = e
+	}
+	return m
+}
+
+// untrackedName is the topmost folder of rel with nothing listed in it, or rel.
+func untrackedName(top, rel string, listed Listed) string {
+	for i := range len(rel) {
+		if rel[i] != '/' {
+			continue
+		}
+		dir := rel[:i]
+		info := func() (os.FileInfo, error) { return os.Lstat(filepath.Join(top, filepath.FromSlash(dir))) }
+		if listed.dirs.find(top, dir, info) == "" {
+			return dir + "/"
+		}
+	}
+	return rel
+}
+
+// changed reports whether the file on disk is no longer what was staged. The
+// file is only read when its size or time differs from the list's, or the list
+// has no time it can trust (index.Read sets that to 0).
+func changed(top string, f File, e index.Entry) (bool, error) {
+	// Windows cannot tell whether a file is executable.
+	if runtime.GOOS != "windows" && FileMode(f.Info.Mode()) != e.Mode {
+		return true, nil
+	}
+	if e.MTime != 0 && f.Info.ModTime().UnixNano() == e.MTime && f.Info.Size() == e.Size {
+		return false, nil
+	}
+	data, err := os.ReadFile(filepath.Join(top, filepath.FromSlash(f.Path)))
+	if err != nil {
+		return false, err
+	}
+	id, err := object.Hash(object.TypeBlob, data)
+	return id != e.ID, err
+}
