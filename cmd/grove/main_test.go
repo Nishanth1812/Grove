@@ -251,3 +251,18 @@ func TestInitRefusesFlags(t *testing.T) {
 	}
 	e.MustRunGrove("init", "./-dash")
 }
+
+func TestVersionCommand(t *testing.T) {
+	for _, name := range []string{"version", "--version"} {
+		code, stdout, stderr := runCLI(t, name)
+		if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "grove version ") || strings.TrimSpace(stdout) == "grove version" {
+			t.Errorf("%s: exit=%d stdout=%q stderr=%q", name, code, stdout, stderr)
+		}
+	}
+	if code, stdout, _ := runCLI(t, "version", "--help"); code != 0 || !strings.Contains(stdout, "usage: grove version") {
+		t.Errorf("help: exit=%d stdout=%q", code, stdout)
+	}
+	if code, stdout, _ := runCLI(t, "version", "extra"); code == 0 || stdout != "" {
+		t.Errorf("extra argument: exit=%d stdout=%q", code, stdout)
+	}
+}

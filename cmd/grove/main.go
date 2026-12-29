@@ -45,6 +45,7 @@ var commands = []command{
 	{name: "merge", usage: "grove merge (<branch> | <commit> | --abort)", summary: "Join two development histories", run: runMerge},
 	{name: "undo", summary: "Reverse the last repository change"},
 	{name: "redo", summary: "Reapply the last undone change"},
+	{name: "version", usage: "grove version", summary: "Show which version this is", run: runVersion},
 	{name: "help", usage: "grove help [<command>]", summary: "Show available commands"},
 }
 
@@ -89,6 +90,9 @@ func (c *cli) run(args []string) int {
 	}
 
 	name, rest := args[0], args[1:]
+	if name == "--version" {
+		name = "version"
+	}
 	var err error
 
 	if isHelpFlag(name) {
