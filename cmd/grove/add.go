@@ -90,7 +90,7 @@ func runAdd(c *cli, args []string) error {
 		default:
 			return fmt.Errorf("%s is not a regular file or folder", arg)
 		}
-		targets = append(targets, target{rel, info != nil})
+		targets = append(targets, target{rel, info != nil, info != nil && info.IsDir()})
 	}
 	slices.Sort(files)
 	if entries, err = stage(r, entries, targets, slices.Compact(files)); err != nil {
@@ -119,6 +119,7 @@ func pathArgs(args []string) ([]string, bool) {
 type target struct {
 	rel    string
 	onDisk bool
+	isDir  bool
 }
 
 // stage replaces whatever was listed at or under the targets with files, storing
@@ -149,6 +150,25 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 	}
 	full := func(rel string) string { return filepath.Join(r.WorkTree, filepath.FromSlash(rel)) }
 
+	// keeps reports whether path leads to a link or a special file, itself or at
+	// a folder on the way. Grove cannot store those, so what was staged stays
+	// rather than become a deletion. Nothing past a link is looked at.
+	keeps := func(path string) bool {
+		for i := range len(path) + 1 {
+			if i < len(path) && path[i] != '/' {
+				continue
+			}
+			info, err := os.Lstat(full(path[:i]))
+			if err != nil || info.Mode().IsRegular() {
+				return false
+			}
+			if !info.IsDir() {
+				return true
+			}
+		}
+		return false
+	}
+
 	old := make(map[string]index.Entry, len(entries))
 	folded := make(map[string]index.Entry, len(entries)) // by lower-case path
 	var kept []index.Entry
@@ -158,13 +178,8 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		if parents[e.Path] {
 			continue
 		}
-		if replaced(e.Path) {
-			// A listed file that became a link or a special file is still there.
-			// Grove cannot store it, so keep what was staged, not a deletion.
-			info, err := os.Lstat(full(e.Path))
-			if err != nil || info.IsDir() || info.Mode().IsRegular() {
-				continue
-			}
+		if replaced(e.Path) && !keeps(e.Path) {
+			continue
 		}
 		kept = append(kept, e)
 	}
@@ -173,6 +188,11 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 	added := make(map[string]string, len(files)) // lower-case path to path
 	addedDirs := make(map[string]string)         // the same for their folders
 	exact := make(map[string]bool, len(files))
+	for _, t := range targets {
+		if t.isDir {
+			addedDirs[strings.ToLower(t.rel)] = t.rel
+		}
+	}
 	type stored struct {
 		info os.FileInfo
 		id   string
@@ -239,7 +259,9 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		if _, listed := old[f]; !listed {
 			continue
 		}
-		// A link or special file was already kept above.
+		if keeps(e.Path) { // already kept above
+			continue
+		}
 		if info, err := os.Lstat(full(e.Path)); err == nil && info.Mode().IsRegular() {
 			kept = append(kept, e)
 		}

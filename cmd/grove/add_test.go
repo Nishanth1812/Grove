@@ -513,7 +513,7 @@ func TestStageRefusesALink(t *testing.T) {
 		t.Skipf("symlinks not permitted: %v", err)
 	}
 	// As if the file turned into a link after the folder was listed.
-	if got, err := stage(r, nil, []target{{"swapped", true}}, []string{"swapped"}); err == nil {
+	if got, err := stage(r, nil, []target{{"swapped", true, false}}, []string{"swapped"}); err == nil {
 		t.Fatalf("staged %+v", got)
 	}
 }
@@ -798,5 +798,50 @@ func skipUnlessCaseIgnored(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "PROBE")); err != nil {
 		t.Skip("needs a file system that ignores case")
+	}
+}
+
+func TestAddAllKeepsFilesUnderAFolderThatBecameALink(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("sub/a.txt", []byte("a"))
+	e.WriteFile("sub/deep/b.txt", []byte("b"))
+	e.MustRunGrove("add", ".")
+	if err := os.RemoveAll(filepath.Join(e.Dir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(e.Dir, "sub")); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	e.MustRunGrove("add", ".")
+	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "sub/a.txt sub/deep/b.txt" {
+		t.Fatalf("staged %q", got)
+	}
+}
+
+func TestAddAllKeepsListedFilesInAFolderNamedLikeALeftover(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile(".grove-init-1/a", []byte("a"))
+	e.WriteFile("sub/.grove-init-2/b", []byte("b"))
+	e.MustRunGrove("add", ".grove-init-1/a", "sub/.grove-init-2/b")
+	e.MustRunGrove("add", ".")
+	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != ".grove-init-1/a sub/.grove-init-2/b" {
+		t.Fatalf("staged %q", got)
+	}
+}
+
+func TestAddOfAnEmptyFolderDropsTheFileItReplaced(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	e := initEnv(t)
+	e.WriteFile("foo", []byte("f"))
+	e.MustRunGrove("add", "foo")
+	if err := os.Remove(filepath.Join(e.Dir, "foo")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(e.Dir, "Foo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.MustRunGrove("add", "Foo")
+	if got := output(e, "ls-files", "--stage"); got != "" {
+		t.Fatalf("staged %q", got)
 	}
 }

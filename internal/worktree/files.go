@@ -234,13 +234,17 @@ func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored b
 	for _, de := range entries {
 		name := de.Name()
 		// Repository metadata is never tracked, whatever its letter case.
-		if strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git") ||
-			(de.IsDir() && strings.HasPrefix(name, ".grove-init-")) {
+		if strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git") {
 			continue
 		}
 		rel := name
 		if dir != "" {
 			rel = dir + "/" + name
+		}
+		// An interrupted init leaves such a folder. One with listed files in it is
+		// somebody's own.
+		if de.IsDir() && strings.HasPrefix(name, ".grove-init-") && listed.dirs.find(top, rel, de.Info) == "" {
+			continue
 		}
 		// A name Grove cannot store would stop add after it had stored the rest.
 		if object.ValidateEntryName(name) != nil {
