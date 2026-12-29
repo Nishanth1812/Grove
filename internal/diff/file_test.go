@@ -2,9 +2,11 @@ package diff_test
 
 import (
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -78,5 +80,62 @@ func TestFileMatchesGit(t *testing.T) {
 	want := regexpFunctionNames.ReplaceAllString(git("diff", "--cached", "--no-renames", "--no-indent-heuristic"), "$1")
 	if got.String() != want {
 		t.Errorf("grove:\n%q\ngit:\n%q", got.String(), want)
+	}
+}
+
+// Whatever place a change is given when lines repeat, applying the output to
+// the old files must give the new ones.
+func TestGitAppliesTheOutput(t *testing.T) {
+	e := testutil.New(t)
+	e.MustRunGit("init", "-q")
+	r := rand.New(rand.NewPCG(5, 6))
+	words := []string{"a\n", "b\n", "}\n", "\n", "c\r\n"}
+	file := func(from []string) []string {
+		var out []string
+		if from == nil {
+			for range r.IntN(80) {
+				out = append(out, words[r.IntN(len(words))])
+			}
+			return out
+		}
+		for _, line := range from {
+			switch r.IntN(8) {
+			case 0: // removed
+			case 1:
+				out = append(out, words[r.IntN(len(words))])
+			case 2:
+				out = append(out, line, words[r.IntN(len(words))])
+			default:
+				out = append(out, line)
+			}
+		}
+		return out
+	}
+	var patch strings.Builder
+	want := map[string]string{}
+	for i := range 200 {
+		name := "f" + strconv.Itoa(i)
+		a := file(nil)
+		b := file(a)
+		old, new := strings.Join(a, ""), strings.Join(b, "")
+		// A missing final newline on either side, now and then.
+		if r.IntN(4) == 0 {
+			old = strings.TrimSuffix(old, "\n")
+		}
+		if r.IntN(4) == 0 {
+			new = strings.TrimSuffix(new, "\n")
+		}
+		e.WriteFile(name, []byte(old))
+		want[name] = new
+		if err := diff.File(&patch, "a/"+name, "b/"+name, side(t, object.ModeFile, old), side(t, object.ModeFile, new)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.WriteFile("patch", []byte(patch.String()))
+	e.MustRunGit("apply", "--whitespace=nowarn", "patch")
+	for name, data := range want {
+		if got := string(e.ReadFile(name)); got != data {
+			t.Errorf("%s: applied to %q, want %q", name, got, data)
+		}
 	}
 }
