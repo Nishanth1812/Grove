@@ -269,3 +269,74 @@ func span(before, count int) string {
 	}
 	return fmt.Sprintf("%d,%d", before+1, count)
 }
+
+// Side is one version of a file. The zero value means there is no file.
+type Side struct {
+	Mode, ID string
+	Data     []byte
+}
+
+// File writes how a file changed, under the headers Git uses. aName and bName
+// are its two names as they are to be shown, such as a/x and b/x. It writes
+// nothing if the two versions are the same.
+func File(w io.Writer, aName, bName string, old, new Side) error {
+	if old.Mode == new.Mode && old.ID == new.ID {
+		return nil
+	}
+	var out bytes.Buffer
+	fmt.Fprintf(&out, "diff --git %s %s\n", aName, bName)
+	// An ID is shortened to 7 digits, and all zeros stands for no file.
+	short := func(s Side) string {
+		if s.Mode == "" {
+			return "0000000"
+		}
+		return s.ID[:7]
+	}
+	mode := ""
+	switch {
+	case old.Mode == "":
+		fmt.Fprintf(&out, "new file mode %s\n", new.Mode)
+	case new.Mode == "":
+		fmt.Fprintf(&out, "deleted file mode %s\n", old.Mode)
+	case old.Mode != new.Mode:
+		fmt.Fprintf(&out, "old mode %s\nnew mode %s\n", old.Mode, new.Mode)
+	default:
+		mode = " " + old.Mode
+	}
+	if old.ID != new.ID {
+		fmt.Fprintf(&out, "index %s..%s%s\n", short(old), short(new), mode)
+	}
+	if old.Mode == "" {
+		aName = "/dev/null"
+	}
+	if new.Mode == "" {
+		bName = "/dev/null"
+	}
+	var err error
+	switch {
+	case bytes.Equal(old.Data, new.Data):
+	case binary(old.Data) || binary(new.Data):
+		fmt.Fprintf(&out, "Binary files %s and %s differ\n", aName, bName)
+	default:
+		// Git ends a name that has a space with a tab, to show where it stops.
+		end := func(name string) string {
+			if strings.Contains(name, " ") && !strings.HasPrefix(name, `"`) {
+				return name + "\t"
+			}
+			return name
+		}
+		fmt.Fprintf(&out, "--- %s\n+++ %s\n", end(aName), end(bName))
+		err = Hunks(&out, Lines(old.Data, new.Data))
+	}
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(out.Bytes())
+	return err
+}
+
+// binary says, as Git does, that a file with a zero byte near its start is not
+// text.
+func binary(data []byte) bool {
+	return bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0
+}

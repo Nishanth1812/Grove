@@ -13,6 +13,9 @@ import (
 
 func TestMain(m *testing.M) { testutil.Main(m) }
 
+// regexpFunctionNames finds the line of code Git names after the @@ signs.
+var regexpFunctionNames = regexp.MustCompile(`(?m)^(@@[^@\n]*@@).*$`)
+
 // gitHunks is what Git prints for two files, from the first hunk on and without
 // the line of code it names after the @@ signs.
 func gitHunks(e *testutil.Env, old, new string) string {
@@ -24,7 +27,7 @@ func gitHunks(e *testutil.Env, old, new string) string {
 	if !found {
 		return ""
 	}
-	return regexp.MustCompile(`(?m)^(@@[^@]*@@).*$`).ReplaceAllString("@@"+hunks, "$1")
+	return regexpFunctionNames.ReplaceAllString("@@"+hunks, "$1")
 }
 
 func hunks(t *testing.T, old, new string) string {
