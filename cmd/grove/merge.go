@@ -267,7 +267,8 @@ func resumeMerge(c *cli, r *repo.Repo, s state, name string) error {
 		return err
 	}
 	if target.ID != s.merge.Theirs {
-		return fmt.Errorf("a merge was cut short; run grove merge %s to finish it, or grove merge --abort", s.merge.Name)
+		// By ID, which still works if the branch has moved since.
+		return fmt.Errorf("a merge was cut short; run grove merge %s to finish it, or grove merge --abort", s.merge.Theirs[:7])
 	}
 	ours, res, err := planMerge(r, s.merge)
 	if err != nil {

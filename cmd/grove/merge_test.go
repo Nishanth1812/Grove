@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -209,10 +210,12 @@ func TestMergeConflictsMatchGit(t *testing.T) {
 func TestMergeCommitMatchesGit(t *testing.T) {
 	t.Parallel()
 	p := conflicted(t)
-	for _, path := range []string{"same line", "added", "bin", "we delete", "they delete"} {
+	for _, path := range []string{"same line", "added", "bin", "we delete"} {
 		p.write(path, "resolved\n")
 		p.run("add", path)
 	}
+	p.run("rm", "--cached", "they delete")
+	p.remove("they delete")
 	p.grove.MustRunGrove("commit")
 	// --no-edit would add a comment listing the conflicts.
 	p.git.MustRunGit("commit", "-q", "-m", "Merge branch 'side'")
@@ -378,4 +381,56 @@ func TestMergeRefuses(t *testing.T) {
 			t.Error("merge before the first commit worked")
 		}
 	})
+}
+
+// The merge commit is worded as Git words it, so it gets the same ID.
+func TestMergeMessagesMatchGit(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		onto  []string // run before merging
+		named func(pair) string
+	}{
+		"into a branch":   {[]string{"checkout", "-b", "topic"}, func(pair) string { return "side" }},
+		"a commit":        {nil, func(p pair) string { return output(p.grove, "rev-parse", "side") }},
+		"a detached HEAD": {[]string{"checkout", "HEAD_ID"}, func(pair) string { return "side" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := sides(t, map[string]string{"a": "a"}, map[string]string{"a": "A"}, map[string]string{"b": "b"})
+			if len(c.onto) > 0 {
+				args := slices.Clone(c.onto)
+				if args[len(args)-1] == "HEAD_ID" {
+					args[len(args)-1] = output(p.grove, "rev-parse", "HEAD")
+				}
+				p.run(args...)
+			}
+			p.run("merge", c.named(p))
+			p.same("after the merge")
+		})
+	}
+}
+
+// A fast-forward cut short after its files were written is finished by running
+// it again, even if the branch has since moved: the commit's ID still names it.
+func TestFastForwardCutShort(t *testing.T) {
+	t.Parallel()
+	p := sides(t, map[string]string{"f": "1"}, nil, map[string]string{"f": "2", "n": "n"})
+	old, theirs := output(p.grove, "rev-parse", "main"), output(p.grove, "rev-parse", "side")
+	p.grove.WriteFile(".grove/MERGE_HEAD", []byte(theirs+"\n"+old+"\nside\nMerge branch 'side'\n"))
+	p.grove.WriteFile(".grove/CHECKOUT", []byte(theirs+"\n"))
+	p.grove.WriteFile("f", []byte("2"))
+	p.grove.WriteFile(".grove/refs/heads/side", []byte(old+"\n"))
+
+	res := p.grove.RunGrove("merge", "side")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "grove merge "+theirs[:7]) {
+		t.Fatalf("moved branch: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	p.grove.MustRunGrove("merge", theirs[:7])
+	if got := output(p.grove, "rev-parse", "main"); got != theirs {
+		t.Errorf("main is %s, want %s", got, theirs)
+	}
+	if got := output(p.grove, "status", "--short"); got != "" {
+		t.Errorf("status: %q", got)
+	}
+	assertNoMerge(t, p.grove)
 }
