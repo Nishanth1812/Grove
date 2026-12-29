@@ -28,6 +28,9 @@ type pattern struct {
 	dirOnly bool // written with a trailing slash
 }
 
+// IgnoreAll hides every untracked file, to compare only what is listed.
+func IgnoreAll() Ignore { return Ignore{[]pattern{{name: regexp.MustCompile("")}}} }
+
 // ReadIgnore loads the ignore file of the project at top, if it has one. Lines
 // it cannot honour are reported to warn, so that nobody thinks a file is hidden
 // when it is not.

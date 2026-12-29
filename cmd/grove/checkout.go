@@ -228,11 +228,8 @@ func resume(c *cli, r *repo.Repo, head refs.Head, pending, name string) error {
 
 // clean refuses unless the staging list and the listed files are as committed.
 func clean(c *cli, r *repo.Repo, committed, staged []index.Entry) error {
-	ignore, err := worktree.ReadIgnore(r.WorkTree, c.stderr)
-	if err != nil {
-		return err
-	}
-	st, err := worktree.Compare(r.WorkTree, committed, staged, ignore, c.stderr)
+	// Untracked files do not matter here: Check looks at any in the way.
+	st, err := worktree.Compare(r.WorkTree, committed, staged, worktree.IgnoreAll(), c.stderr)
 	if err != nil {
 		return err
 	}
