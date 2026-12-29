@@ -31,7 +31,7 @@ func newRepo(t *testing.T) *repo.Repo {
 // full uses every kind of line, with names that need quoting.
 func full() oplog.Record {
 	return oplog.Record{
-		N: 1, Status: oplog.Done, Command: "commit -m \"two\nlines\"", Time: 1700000000,
+		N: 1, Status: oplog.Done, Command: "commit -m \"two\\nlines\"", Time: 1700000000,
 		Before: oplog.State{Branch: "main", Branches: map[string]string{}, Index: id1},
 		After: oplog.State{
 			ID:       id2,
@@ -113,6 +113,8 @@ func TestDamagedRecordsAreRefused(t *testing.T) {
 		"bad mode":            {"100755 " + id2, "160000 " + id2},
 		"bad branch name":     {`after branch "main"`, `after branch "../x"`},
 		"unterminated quote":  {`"added file"`, `"added file`},
+		"control characters":  {`command "`, `command "\x1b[2J`},
+		"not UTF-8":           {`command "`, `command "\x9b`},
 		"unknown line":        {"status done\n", "status done\nsurprise\n"},
 		"cut off":             {`"d/gone"` + "\n", `"d/go`},
 		"missing final state": {"after index " + id2 + "\n", ""},

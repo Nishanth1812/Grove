@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/object"
@@ -41,7 +42,7 @@ func (c *cli) startRecord(r *repo.Repo, name string, args []string) (finish func
 	if len(numbers) > 0 {
 		last, err := oplog.Read(r, numbers[len(numbers)-1])
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w; move it elsewhere to carry on", err)
 		}
 		next = last.N + 1
 		if last.Status == oplog.Open {
@@ -98,11 +99,15 @@ func closeRecord(r *repo.Repo, rec oplog.Record) error {
 	if len(rec.Files) == 0 && reflect.DeepEqual(rec.Before, after) {
 		return oplog.Remove(r, rec.N)
 	}
-	for n := rec.N - 1; n > 0; n-- {
-		older, err := oplog.Read(r, n)
-		if errors.Is(err, fs.ErrNotExist) {
+	numbers, err := oplog.Numbers(r)
+	if err != nil {
+		return err
+	}
+	for _, n := range slices.Backward(numbers) {
+		if n >= rec.N {
 			continue
 		}
+		older, err := oplog.Read(r, n)
 		if err != nil {
 			return err
 		}
@@ -135,9 +140,11 @@ func captureState(r *repo.Repo) (s oplog.State, err error) {
 	}
 	s.Branches = make(map[string]string, len(names))
 	for _, name := range names {
-		if s.Branches[name], err = refs.ReadBranch(r, name); err != nil {
-			return s, err
+		id, err := refs.ReadBranch(r, name)
+		if err != nil { // such as a file a sync tool left there: no reason to stop
+			id = oplog.Unreadable
 		}
+		s.Branches[name] = id
 	}
 	entries, err := loadIndex(r)
 	if err != nil {
@@ -172,6 +179,10 @@ func (c *cli) noteFiles(r *repo.Repo, s worktree.Switch) error {
 	for i, f := range c.record.Files {
 		at[f.Path] = i
 	}
+	gone := make(map[string]string, len(s.Delete)) // by name in any letter case
+	for _, e := range s.Delete {
+		gone[strings.ToLower(e.Path)] = e.Path
+	}
 	note := func(path string, after oplog.Version) error {
 		if i, ok := at[path]; ok { // noted before the switch was cut short
 			c.record.Files[i].After = after
@@ -179,10 +190,8 @@ func (c *cli) noteFiles(r *repo.Repo, s worktree.Switch) error {
 		}
 		var before oplog.Version
 		// A file renamed only in letter case is not yet there under its new name.
-		renamed := foldCase && slices.ContainsFunc(s.Delete, func(e index.Entry) bool {
-			return e.Path != path && strings.EqualFold(e.Path, path)
-		})
-		if !renamed {
+		old, deleted := gone[strings.ToLower(path)]
+		if !foldCase || !deleted || old == path {
 			var data []byte
 			var err error
 			if before, data, err = onDisk(r.WorkTree, path); err != nil {
@@ -235,7 +244,7 @@ func onDisk(top, path string) (oplog.Version, []byte, error) {
 func commandLine(name string, args []string) string {
 	parts := []string{name}
 	for _, arg := range args {
-		plain := arg != "" && !strings.ContainsFunc(arg, func(r rune) bool {
+		plain := arg != "" && utf8.ValidString(arg) && !strings.ContainsFunc(arg, func(r rune) bool {
 			return unicode.IsSpace(r) || !unicode.IsPrint(r) || r == '"' || r == '\\'
 		})
 		if !plain {
@@ -336,6 +345,17 @@ func replay(c *cli, verb string) error {
 	}
 	past := map[string]string{"undo": "Undid", "redo": "Redid"}[verb]
 	fmt.Fprintf(c.stdout, "%s: grove %s\n", past, rec.Command)
+	if verb == "undo" { // once redo is gone, the ID is the way back
+		for _, name := range slices.Sorted(maps.Keys(from.Branches)) {
+			id, back := from.Branches[name], to.Branches[name]
+			if id != back && id != oplog.Unreadable && back != oplog.Unreadable {
+				fmt.Fprintf(c.stdout, "branch %s was at %s\n", name, id)
+			}
+		}
+		if from.ID != "" && from.ID != to.ID {
+			fmt.Fprintf(c.stdout, "HEAD was at %s\n", from.ID)
+		}
+	}
 	return nil
 }
 
@@ -387,7 +407,7 @@ func nextRecord(r *repo.Repo, verb string) (oplog.Record, error) {
 // takeBack takes what a command changed from one side of its record to the other.
 // It first makes sure that nothing changed since would be lost, and touches
 // nothing if something would.
-func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State, resume bool) error {
+func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State, resume bool) (err error) {
 	// An interrupted run may have left any item on either side.
 	ok := func(now, was, will any) bool {
 		return reflect.DeepEqual(now, was) || resume && reflect.DeepEqual(now, will)
@@ -405,7 +425,8 @@ func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State,
 	names := slices.Concat(slices.Collect(maps.Keys(from.Branches)), slices.Collect(maps.Keys(to.Branches)))
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {
-		if from.Branches[name] == to.Branches[name] {
+		a, b := from.Branches[name], to.Branches[name]
+		if a == b || a == oplog.Unreadable || b == oplog.Unreadable {
 			continue
 		}
 		branches = append(branches, name)
@@ -443,11 +464,16 @@ func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State,
 	}
 
 	foldCase := worktree.FoldsCase(r.GroveDir)
-	spellings := make(map[string]int) // of each file, in any letter case
-	for _, f := range rec.Files {
-		spellings[strings.ToLower(f.Path)]++
+	name := func(path string) string {
+		if foldCase {
+			return strings.ToLower(path)
+		}
+		return path
 	}
 	var had, will []index.Entry // the files as they are and as they will be
+	// By name: where letter case is ignored, two spellings are one file, which
+	// holds whatever either of them should.
+	holds, takes := map[string]oplog.Version{}, map[string]oplog.Version{}
 	for _, f := range rec.Files {
 		a, b := f.After, f.Before
 		if verb == "redo" {
@@ -455,24 +481,24 @@ func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State,
 		}
 		if a.ID != "" {
 			had = append(had, index.Entry{Mode: a.Mode, ID: a.ID, Path: f.Path})
+			holds[name(f.Path)] = a
 		}
 		if b.ID != "" {
 			will = append(will, index.Entry{Mode: b.Mode, ID: b.ID, Path: f.Path})
+			takes[name(f.Path)] = b
 		}
+	}
+	seen := map[string]bool{}
+	for _, f := range rec.Files {
+		key := name(f.Path)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		a, b := holds[key], takes[key]
 		disk, _, err := onDisk(r.WorkTree, f.Path)
 		if err != nil {
 			return err
-		}
-		// After a rename in letter case only, this name may open the file under
-		// its other one. It is here only if the disk spells it this way.
-		if foldCase && disk.ID != "" && spellings[strings.ToLower(f.Path)] > 1 {
-			spelled, _, err := worktree.Locate(r.WorkTree, filepath.Join(r.WorkTree, filepath.FromSlash(f.Path)))
-			if err != nil {
-				return err
-			}
-			if spelled != f.Path {
-				disk = oplog.Version{}
-			}
 		}
 		if runtime.GOOS == "windows" { // which cannot tell what is executable
 			if disk.ID != "" {
@@ -485,7 +511,12 @@ func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State,
 		}
 	}
 	if len(changed) > 0 {
-		return fmt.Errorf("cannot %s grove %s: changed since: %s (nothing was touched)", verb, rec.Command, strings.Join(changed, ", "))
+		list := strings.Join(changed, ", ")
+		if resume { // nothing else gets past an unfinished run, so say how to
+			return fmt.Errorf("cannot finish grove %s: changed since it was cut short: %s\n"+
+				"move these aside, run grove %s again, then put your changes back", verb, list, verb)
+		}
+		return fmt.Errorf("cannot %s grove %s: changed since: %s (nothing was touched)", verb, rec.Command, list)
 	}
 
 	s, err := worktree.PlanSwitch(had, will, foldCase)
@@ -509,6 +540,11 @@ func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State,
 	if err := refs.BeginReplay(r, verb, rec.N); err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%w\nrun grove %s again to finish", err, verb)
+		}
+	}()
 	written, err := s.Apply(r.WorkTree, r.Path("objects"), r.Path("checkout-tmp"))
 	if err != nil {
 		return err

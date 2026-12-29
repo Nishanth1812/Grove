@@ -118,7 +118,7 @@ When two branches have merged into each other, there can be several equally good
 
 ## Undo and redo
 
-`grove undo` reverses the last command that changed something. Run it again to go back further, and use `grove redo` to come forward. It covers `add`, `rm --cached`, `commit`, `branch`, `checkout`, `merge` and `merge --abort`. That includes anything you had typed into a conflict before aborting the merge.
+`grove undo` reverses the last command that changed something. Run it again to go back further, and use `grove redo` to come forward. It covers `add`, `rm --cached`, `commit`, `branch`, `checkout`, `merge` and `merge --abort`. That includes anything you had typed into a conflict before aborting the merge, unless the merge itself had been cut short: then `merge --abort` prints the ID of each file it replaces.
 
 `grove undo --list` shows the commands, newest first:
 
@@ -130,7 +130,8 @@ When two branches have merged into each other, there can be several equally good
 - **It changes only what that command changed.** Your other edits and your untracked files stay where they are.
 - **It never overwrites later work.** If anything it would change has been changed since, it touches nothing and tells you what is in the way.
 - **A new change ends redo.** Once you do something else, what you undid can't be redone.
-- **An interrupted undo can be finished.** Run `grove undo` again.
+- **An interrupted undo can be finished.** Run `grove undo` again. If you have edited one of its files meanwhile, it asks you to move that file aside first.
+- **What you undo can be found again.** Undoing a commit or merge prints the commit the branch was at, and `grove checkout <commit ID>` goes back to it.
 - `init`, `hash-object -w`, `write-tree` and `commit-tree` aren't recorded, and neither is anything done before you upgraded to a version with undo.
 
 Grove keeps what a command overwrote inside `.grove/`. Nothing removes old records yet, so the folder only grows.

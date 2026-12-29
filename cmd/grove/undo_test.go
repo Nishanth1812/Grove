@@ -371,9 +371,38 @@ func TestUndoCutShort(t *testing.T) {
 	})
 	t.Run("an edit meanwhile is kept", func(t *testing.T) {
 		t.Parallel()
-		e, _ := cut(t)
+		e, want := cut(t)
 		e.WriteFile("b", []byte("my edit\n"))
-		refused(t, e, "b", "undo")
+		refused(t, e, "move", "undo")
+		if res := e.RunGrove("undo"); strings.Contains(res.Stderr, "nothing was touched") {
+			t.Errorf("a half done undo says %q", res.Stderr)
+		}
+		if err := os.Rename(filepath.Join(e.Dir, "b"), filepath.Join(e.Dir, "mine")); err != nil {
+			t.Fatal(err)
+		}
+		e.MustRunGrove("undo")
+		got := world(t, e)
+		delete(got, "mine")
+		got["status"] = strings.Replace(got["status"], "?? mine\n", "", 1)
+		same(t, "finished", got, want)
+	})
+	t.Run("the failure says how to finish", func(t *testing.T) {
+		t.Parallel()
+		e := repoWithTwo(t)
+		e.MustRunGrove("checkout", "-b", "other")
+		e.WriteFile("a", []byte("three\n"))
+		commitAll(e, "three")
+		want := world(t, e)
+		e.MustRunGrove("checkout", "main")
+		e.WriteFile(".grove/checkout-tmp/in the way", nil)
+		if res := e.RunGrove("undo"); res.ExitCode == 0 || !strings.Contains(res.Stderr, "run grove undo again") {
+			t.Errorf("%d %q", res.ExitCode, res.Stderr)
+		}
+		if err := os.RemoveAll(filepath.Join(e.Dir, ".grove", "checkout-tmp")); err != nil {
+			t.Fatal(err)
+		}
+		e.MustRunGrove("undo")
+		same(t, "finished", world(t, e), want)
 	})
 }
 
@@ -451,4 +480,109 @@ func TestUndoCutShortWithAMissingFile(t *testing.T) {
 	}
 	e.MustRunGrove("undo")
 	same(t, "finished", world(t, e), want)
+}
+
+// Sync tools leave files among the branches that are no branch. Commands carry
+// on, and undo leaves such a file as it is.
+func TestUndoWithAStrayFileAmongTheBranches(t *testing.T) {
+	t.Parallel()
+	e := repoWithTwo(t)
+	const stray, junk = ".grove/refs/heads/desktop.ini", "[.ShellClassInfo]\n"
+	e.WriteFile(stray, []byte(junk))
+	e.WriteFile("a", []byte("three\n"))
+	commitAll(e, "three")
+	e.MustRunGrove("checkout", "-b", "x")
+	e.MustRunGrove("undo")
+	// Damaged since, so not to be written over.
+	e.WriteFile(".grove/refs/heads/x", []byte("junk\n"))
+	refused(t, e, "x", "redo")
+	if err := os.Remove(filepath.Join(e.Dir, ".grove", "refs", "heads", "x")); err != nil {
+		t.Fatal(err)
+	}
+	e.MustRunGrove("undo")
+	if got := string(e.ReadFile(stray)); got != junk {
+		t.Errorf("the stray file holds %q", got)
+	}
+
+	// One that reads at one end of a command and not the other is left alone.
+	e.MustRunGrove("branch", "side")
+	path := ".grove/undo/" + undoNumbers(t, e)
+	head := output(e, "rev-parse", "HEAD")
+	e.WriteFile(stray, []byte(head+"\n"))
+	e.WriteFile(path, []byte(strings.Replace(string(e.ReadFile(path)), `after branch "desktop.ini" ?`, `after branch "desktop.ini" `+head, 1)))
+	e.MustRunGrove("undo")
+	if !exists(e, stray) {
+		t.Error("undo deleted a file it could not read at first")
+	}
+}
+
+// Where the disk ignores letter case, a folder keeps its old spelling while
+// something else is left in it.
+func TestUndoWhereAFolderChangedOnlyInLetterCase(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("dir/x", []byte("main\n"))
+	commitAll(e, "one")
+	e.MustRunGrove("checkout", "-b", "other")
+	if err := os.RemoveAll(filepath.Join(e.Dir, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	e.MustRunGrove("add", ".")
+	output(e, "commit", "-m", "gone")
+	e.WriteFile("Dir/x", []byte("other\n"))
+	commitAll(e, "two")
+	e.WriteFile("Dir/untracked", []byte("mine\n"))
+	other := world(t, e)
+	e.MustRunGrove("checkout", "main")
+	main := world(t, e)
+
+	e.MustRunGrove("undo")
+	same(t, "undo", world(t, e), other)
+	e.MustRunGrove("redo")
+	same(t, "redo", world(t, e), main)
+}
+
+func TestUndoRecordsThatCannotBeTrusted(t *testing.T) {
+	t.Parallel()
+	t.Run("a huge number", func(t *testing.T) {
+		t.Parallel()
+		e := repoWithTwo(t)
+		text := string(e.ReadFile(".grove/undo/" + undoNumbers(t, e)))
+		e.WriteFile(".grove/undo/900000000000", []byte(strings.Replace(text, "status done", "status spent", 1)))
+		e.WriteFile("a", []byte("three\n"))
+		e.MustRunGrove("add", "a")
+	})
+	t.Run("a damaged one says what to do", func(t *testing.T) {
+		t.Parallel()
+		e := repoWithTwo(t)
+		e.WriteFile(".grove/undo/"+undoNumbers(t, e), []byte("grove-undo 2\n"))
+		refused(t, e, "move it", "add", ".")
+	})
+}
+
+// Once redo is gone, the ID is the way back to what was undone.
+func TestUndoSaysWhereTheBranchWas(t *testing.T) {
+	t.Parallel()
+	e := repoWithTwo(t)
+	two := output(e, "rev-parse", "HEAD")
+	if got := e.MustRunGrove("undo").Stdout; !strings.Contains(got, "branch main was at "+two) {
+		t.Errorf("undo of a commit on main:\n%s", got)
+	}
+	e.MustRunGrove("redo")
+	e.MustRunGrove("checkout", two)
+	e.WriteFile("a", []byte("three\n"))
+	commitAll(e, "three")
+	three := output(e, "rev-parse", "HEAD")
+	if got := e.MustRunGrove("undo").Stdout; !strings.Contains(got, "HEAD was at "+three) {
+		t.Errorf("undo of a detached commit:\n%s", got)
+	}
+}
+
+// An argument that could drive a terminal is stored and shown quoted.
+func TestCommandLineQuotes(t *testing.T) {
+	t.Parallel()
+	got := commandLine("add", []string{"plain", "a b", "\x1b[2J", "a\x9b"})
+	if want := `add plain "a b" "\x1b[2J" "a\x9b"`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
 }

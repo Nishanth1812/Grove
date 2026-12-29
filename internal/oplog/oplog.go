@@ -8,7 +8,7 @@
 //	command "commit -m \"first\""
 //	time 1700000000
 //	before head "main" -
-//	before branch "main" <commit ID>
+//	before branch "main" <commit ID, or ? if its file could not be read>
 //	before index <tree ID>
 //	before merge <theirs> <ours> "name" "message"
 //	before conflict UU "path"
@@ -29,6 +29,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Nishanth1812/grove/internal/merge"
 	"github.com/Nishanth1812/grove/internal/object"
@@ -50,6 +52,10 @@ const (
 	Undone Status = "undone" // it can be redone
 	Spent  Status = "spent"  // it was undone, and then something else happened
 )
+
+// Unreadable stands in State.Branches for a branch file that could not be read,
+// so that it is not taken for a branch that is not there.
+const Unreadable = "?"
 
 // Version is one side of a file's change. The zero value means no file.
 type Version struct{ Mode, ID string }
@@ -245,7 +251,12 @@ func parse(data string) (Record, error) {
 				return rec, bad
 			}
 		case "command":
+			// Printed as it is, so nothing in it may drive a terminal.
 			rec.Command = f[1]
+			control := func(r rune) bool { return !unicode.IsPrint(r) }
+			if !utf8.ValidString(rec.Command) || strings.ContainsFunc(rec.Command, control) {
+				return rec, bad
+			}
 		case "time":
 			if rec.Time, err = strconv.ParseInt(f[1], 10, 64); err != nil {
 				return rec, bad
@@ -306,6 +317,9 @@ func (s *State) parse(f []string) error {
 		return checkID(s.ID)
 	case f[0] == "branch" && len(f) == 3:
 		s.Branches[f[1]] = f[2]
+		if f[2] == Unreadable {
+			return refs.ValidateBranchName(f[1])
+		}
 		return errors.Join(refs.ValidateBranchName(f[1]), checkID(f[2]))
 	case f[0] == "index" && len(f) == 2:
 		s.Index = f[1]
