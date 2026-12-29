@@ -82,11 +82,15 @@ func TestMergeBaseMistakes(t *testing.T) {
 func sides(t *testing.T, base, main, side map[string]string) pair {
 	p := both(t)
 	p.git.MustRunGit("config", "merge.conflictStyle", "diff3")
+	// Deletions go first: a file must be gone before its folder is written.
 	write := func(files map[string]string) {
 		for path, data := range files {
 			if data == "-" {
 				p.remove(path)
-			} else {
+			}
+		}
+		for path, data := range files {
+			if data != "-" {
 				p.write(path, data)
 			}
 		}
