@@ -1,9 +1,14 @@
 package repo_test
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nishanth1812/grove/internal/repo"
 )
@@ -35,4 +40,55 @@ func TestLock(t *testing.T) {
 		t.Fatalf("Lock after unlock failed: %v", err)
 	}
 	unlock2()
+}
+
+// TestHoldLock is not a test of its own: the one below runs it in a second
+// process, to have something to interrupt.
+func TestHoldLock(t *testing.T) {
+	dir := os.Getenv("GROVE_TEST_HOLD_LOCK")
+	if dir == "" {
+		t.Skip("helper for TestInterruptRemovesTheLock")
+	}
+	r, err := repo.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("locked")
+	time.Sleep(time.Minute)
+}
+
+// Ctrl+C must not leave a lock behind that every later command trips over.
+func TestInterruptRemovesTheLock(t *testing.T) {
+	r, err := repo.Init(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHoldLock$")
+	cmd.Env = append(os.Environ(), "GROVE_TEST_HOLD_LOCK="+r.WorkTree)
+	ownGroup(cmd)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || strings.TrimSpace(line) != "locked" {
+		t.Fatalf("helper said %q, %v", line, err)
+	}
+	if err := interrupt(cmd.Process); err != nil {
+		t.Skipf("cannot interrupt a process here: %v", err)
+	}
+	err = cmd.Wait()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 130 {
+		t.Errorf("helper ended with %v, want exit status 130", err)
+	}
+	if _, err := os.Stat(r.Path("lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("lock still there: %v", err)
+	}
 }
