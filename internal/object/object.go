@@ -223,15 +223,18 @@ func Resolve(objectsDir, id string) (string, error) {
 	}
 
 	subDir := filepath.Join(objectsDir, norm[:2])
+	if err := realDir(subDir); err != nil {
+		return "", fmt.Errorf("find object %s: %w", id, err)
+	}
 	if len(norm) == fullIDLen {
-		info, err := os.Stat(filepath.Join(subDir, norm[2:]))
+		info, err := os.Lstat(filepath.Join(subDir, norm[2:]))
 		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("%w: %s", ErrNotFound, id)
 		}
 		if err != nil {
 			return "", fmt.Errorf("stat object %s: %w", id, err)
 		}
-		if info.IsDir() {
+		if !info.Mode().IsRegular() {
 			return "", fmt.Errorf("%w: %s", ErrNotFound, id)
 		}
 		return norm, nil
@@ -248,7 +251,7 @@ func Resolve(objectsDir, id string) (string, error) {
 	restPrefix := norm[2:]
 	var match string
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		name := e.Name()

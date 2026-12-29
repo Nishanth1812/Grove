@@ -383,8 +383,20 @@ func TestLinksInsideGroveAreNotFollowed(t *testing.T) {
 	if names, err := refs.ListBranches(r); err != nil || len(names) != 0 {
 		t.Errorf("branches %v, %v", names, err)
 	}
-	if id, err := refs.ReadBranch(r, "linked/theirs"); err == nil && id != "" {
-		t.Errorf("read %s through a link", id)
+	// The same answer whether or not the file is there, so nothing outside shows.
+	for _, name := range []string{"linked/theirs", "linked/missing"} {
+		if id, err := refs.ReadBranch(r, name); err == nil {
+			t.Errorf("ReadBranch(%q) = %q, want a refusal", name, id)
+		}
+	}
+	// An object name is not looked up through the linked folder either.
+	if err := os.WriteFile(filepath.Join(outside, id[2:]), []byte("theirs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, rev := range []string{id, id[:8]} {
+		if got, err := object.Resolve(r.Path("objects"), rev); err == nil {
+			t.Errorf("Resolve(%q) = %q through a link", rev, got)
+		}
 	}
 }
 

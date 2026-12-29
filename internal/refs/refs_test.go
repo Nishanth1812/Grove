@@ -276,9 +276,12 @@ func TestLinkedRefFoldersAreNotFollowed(t *testing.T) {
 			t.Errorf("CreateBranch(%q): expected an error", name)
 		}
 	}
-	// HEAD naming a branch behind the link must not write through it either.
+	// HEAD naming a branch behind the link is neither read nor written through.
 	must(t, os.WriteFile(r.Path("HEAD"), []byte("ref: refs/heads/sub/tip\n"), 0o644))
-	if err := refs.UpdateHead(r, readHead(t, r), idA); err == nil {
+	if head, err := refs.ReadHead(r); err == nil {
+		t.Errorf("ReadHead = %+v through a link", head)
+	}
+	if err := refs.UpdateHead(r, refs.Head{Branch: "sub/tip"}, idA); err == nil {
 		t.Error("UpdateHead: expected an error")
 	}
 

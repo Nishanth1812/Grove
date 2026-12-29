@@ -77,6 +77,12 @@ func ReadBranch(r *repo.Repo, name string) (string, error) {
 		return "", err
 	}
 	path := branchPath(r, name)
+	// Before looking at the file, so that nothing is asked of a linked folder.
+	if err := checkRefFolders(r, path); errors.Is(err, ErrBranchExists) {
+		return "", nil // a shorter branch name is a file where this needs a folder
+	} else if err != nil {
+		return "", err
+	}
 	info, err := os.Lstat(path)
 	// ENOTDIR: a shorter branch name is a file where this one needs a folder.
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && info.IsDir()) {
@@ -84,10 +90,6 @@ func ReadBranch(r *repo.Repo, name string) (string, error) {
 	}
 	if err != nil {
 		return "", fmt.Errorf("read branch %s: %w", name, err)
-	}
-	// Do not read another file's contents through a link.
-	if err := checkRefFolders(r, path); err != nil {
-		return "", err
 	}
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("branch %s is not a regular file", name)
@@ -142,7 +144,7 @@ func checkRefFolders(r *repo.Repo, path string) error {
 		case info.Mode().IsRegular():
 			return fmt.Errorf("%w: %s is a branch, so nothing can be created under it", ErrBranchExists, dir)
 		case !info.IsDir():
-			return fmt.Errorf("refusing to write through %s: it is a link, not a folder", dir)
+			return fmt.Errorf("refusing to use %s: it is a link, not a folder", dir)
 		}
 	}
 	return nil
