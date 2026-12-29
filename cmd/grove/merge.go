@@ -119,7 +119,8 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 		fmt.Fprintf(c.stderr, "note: there is more than one common ancestor; using %s\n", found[0][:7])
 	}
 
-	ours, res, err := planMerge(r, m)
+	base := found[0]
+	ours, res, err := planMerge(r, m, base)
 	if err != nil {
 		return err
 	}
@@ -144,43 +145,45 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 		return err
 	}
 	if err := refs.BeginMerge(r, m); err != nil {
-		return err
+		// No file has changed, so do not leave what looks like a cut-short switch.
+		return errors.Join(err, refs.EndSwitch(r))
 	}
-	return finishMerge(c, r, head, m, s, res, staged)
+	return finishMerge(c, r, head, m, base, s, res, staged)
 }
 
-// planMerge works out what a merge comes to. It reads only the commits, so it
-// gives the same answer however far the merge got.
-func planMerge(r *repo.Repo, m refs.Merge) (ours []index.Entry, res merge.Result, err error) {
+// mergeBase finds again the common ancestor that a recorded merge started from.
+func mergeBase(r *repo.Repo, m refs.Merge) (string, error) {
 	found, err := bases(r, m.Ours, m.Theirs)
 	if err == nil && len(found) == 0 {
 		err = errors.New("the merged commits share no history")
 	}
 	if err != nil {
-		return nil, res, err
+		return "", err
 	}
+	return found[0], nil
+}
+
+// planMerge works out what a merge comes to. It reads only the commits, so it
+// gives the same answer however far the merge got.
+func planMerge(r *repo.Repo, m refs.Merge, base string) (ours []index.Entry, res merge.Result, err error) {
 	var lists [3][]index.Entry
-	for i, id := range []string{found[0], m.Ours, m.Theirs} {
+	for i, id := range []string{base, m.Ours, m.Theirs} {
 		if lists[i], err = commitFiles(r, id); err != nil {
 			return nil, res, err
 		}
 	}
 	res, err = merge.Files(r.Path("objects"), lists[0], lists[1], lists[2],
-		merge.Labels{Ours: "HEAD", Base: found[0][:7], Theirs: m.Name})
+		merge.Labels{Ours: "HEAD", Base: base[:7], Theirs: m.Name})
 	return lists[1], res, err
 }
 
 // finishMerge writes the result of a merge that has been recorded, and moves
 // HEAD if nothing is left for the user to do.
-func finishMerge(c *cli, r *repo.Repo, head refs.Head, m refs.Merge, s worktree.Switch, res merge.Result, staged []index.Entry) error {
+func finishMerge(c *cli, r *repo.Repo, head refs.Head, m refs.Merge, base string, s worktree.Switch, res merge.Result, staged []index.Entry) error {
 	if err := apply(r, s, res.Staged, staged); err != nil {
 		return err
 	}
-	found, err := bases(r, m.Ours, m.Theirs)
-	if err != nil {
-		return err
-	}
-	if found[0] == m.Ours { // nothing of ours to combine: just move forward
+	if base == m.Ours { // nothing of ours to combine: just move forward
 		if err := refs.UpdateHead(r, head, m.Theirs); err != nil {
 			return err
 		}
@@ -203,7 +206,7 @@ func finishMerge(c *cli, r *repo.Repo, head refs.Head, m refs.Merge, s worktree.
 		printConflicts(c, m, res)
 		return errors.New("automatic merge failed; fix the conflicts, grove add the files, then grove commit")
 	}
-	id, err := commitMerge(r, head, m, m.Message)
+	id, err := commitMerge(c, r, head, m, m.Message)
 	if err != nil {
 		return err
 	}
@@ -240,7 +243,11 @@ func conflictKind(code string) string {
 
 // commitMerge commits the staging list with both sides of the merge as parents
 // and ends the merge.
-func commitMerge(r *repo.Repo, head refs.Head, m refs.Merge, message string) (string, error) {
+func commitMerge(c *cli, r *repo.Repo, head refs.Head, m refs.Merge, message string) (string, error) {
+	// A damaged record must not put a missing parent into history.
+	if _, err := readCommit(r, m.Theirs); err != nil {
+		return "", fmt.Errorf("cannot commit the merge of %s: %w (grove merge --abort undoes it)", m.Name, err)
+	}
 	entries, err := loadIndex(r)
 	if err != nil {
 		return "", err
@@ -256,7 +263,12 @@ func commitMerge(r *repo.Repo, head refs.Head, m refs.Merge, message string) (st
 	if err := refs.UpdateHead(r, head, id); err != nil {
 		return "", err
 	}
-	return id, refs.EndMerge(r)
+	// The commit is made, so a record that will not go is only worth a warning:
+	// the next command drops it.
+	if err := refs.EndMerge(r); err != nil {
+		fmt.Fprintf(c.stderr, "warning: %v\n", err)
+	}
+	return id, nil
 }
 
 // resumeMerge finishes a merge that was cut short while writing files. A file
@@ -270,7 +282,11 @@ func resumeMerge(c *cli, r *repo.Repo, s state, name string) error {
 		// By ID, which still works if the branch has moved since.
 		return fmt.Errorf("a merge was cut short; run grove merge %s to finish it, or grove merge --abort", s.merge.Theirs[:7])
 	}
-	ours, res, err := planMerge(r, s.merge)
+	base, err := mergeBase(r, s.merge)
+	if err != nil {
+		return err
+	}
+	ours, res, err := planMerge(r, s.merge, base)
 	if err != nil {
 		return err
 	}
@@ -286,21 +302,39 @@ func resumeMerge(c *cli, r *repo.Repo, s state, name string) error {
 	if err := sw.Check(r.WorkTree, r.Path("objects"), slices.Concat(ours, res.Folder), foldCase); err != nil {
 		return err
 	}
-	return finishMerge(c, r, s.head, s.merge, sw, res, staged)
+	return finishMerge(c, r, s.head, s.merge, base, sw, res, staged)
 }
 
 // abortMerge puts the folder and the staging list back as HEAD has them. What
 // the user wrote into a file that this overwrites is stored first, and its ID
 // printed.
 func abortMerge(c *cli, r *repo.Repo, m refs.Merge) error {
-	ours, res, err := planMerge(r, m)
+	ours, err := commitFiles(r, m.Ours)
 	if err != nil {
 		return err
 	}
-	foldCase := worktree.FoldsCase(r.GroveDir)
-	s, err := worktree.PlanSwitch(res.Folder, ours, foldCase)
+	staged, err := loadIndex(r)
 	if err != nil {
 		return err
+	}
+	var res merge.Result
+	base, planErr := mergeBase(r, m)
+	if planErr == nil {
+		_, res, planErr = planMerge(r, m, base)
+	}
+	from := res.Folder
+	if planErr != nil {
+		// The way out must not depend on the other side being readable.
+		fmt.Fprintf(c.stderr, "warning: cannot work out what the merge did (%v); putting back every file of HEAD\n", planErr)
+		from = staged
+	}
+	foldCase := worktree.FoldsCase(r.GroveDir)
+	s, err := worktree.PlanSwitch(from, ours, foldCase)
+	if err != nil {
+		return err
+	}
+	if planErr != nil {
+		s.Write = ours
 	}
 	// A conflict may leave our version in the folder, for the user to change.
 	for _, k := range res.Conflicts {
@@ -309,20 +343,28 @@ func abortMerge(c *cli, r *repo.Repo, m refs.Merge) error {
 			s.Write = append(s.Write, ours[i])
 		}
 	}
+	kept := make(map[string]bool)
 	s.Keep = func(path string, data []byte) error {
 		id, err := object.Write(r.Path("objects"), object.TypeBlob, data)
 		if err != nil {
 			return err
 		}
+		kept[id] = true
 		fmt.Fprintf(c.stdout, "your version of %s is kept as %s (grove cat-file -p %[2]s)\n", quotePath(filepath.ToSlash(path), false), id)
 		return nil
 	}
-	staged, err := loadIndex(r)
-	if err != nil {
-		return err
-	}
 	if err := s.Check(r.WorkTree, r.Path("objects"), slices.Concat(ours, res.Folder), foldCase); err != nil {
 		return err
+	}
+	// What was staged and is now only in the list is named too.
+	known := make(map[string]bool)
+	for _, e := range slices.Concat(ours, res.Folder, res.Staged) {
+		known[e.Path+"\x00"+e.ID] = true
+	}
+	for _, e := range staged {
+		if !known[e.Path+"\x00"+e.ID] && !kept[e.ID] {
+			fmt.Fprintf(c.stdout, "what you had staged for %s is kept as %s\n", quotePath(e.Path, false), e.ID)
+		}
 	}
 	if err := refs.BeginSwitch(r, m.Theirs); err != nil {
 		return err

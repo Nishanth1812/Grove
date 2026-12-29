@@ -31,7 +31,7 @@ func ReadMerge(r *repo.Repo) (Merge, bool, error) {
 	}
 	lines := strings.Split(data, "\n")
 	if len(lines) != 4 || !isID(lines[0]) || !isID(lines[1]) {
-		return Merge{}, false, fmt.Errorf("%s is damaged", r.Path(mergeFile))
+		return Merge{}, false, fmt.Errorf("%s is damaged; delete it to forget the merge", r.Path(mergeFile))
 	}
 	return Merge{lines[0], lines[1], lines[2], lines[3]}, true, nil
 }

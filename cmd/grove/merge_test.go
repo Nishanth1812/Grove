@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Nishanth1812/grove/internal/testutil"
+	"github.com/Nishanth1812/grove/internal/worktree"
 )
 
 // both is a pair with the same commit identity and dates, so that the same work
@@ -433,4 +434,86 @@ func TestFastForwardCutShort(t *testing.T) {
 		t.Errorf("status: %q", got)
 	}
 	assertNoMerge(t, p.grove)
+}
+
+// A merge record that names a commit which is not there must not be committed,
+// and abort must still get the user out.
+func TestMergeRecordWithAMissingCommit(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	head, missing := output(p.grove, "rev-parse", "HEAD"), strings.Repeat("1", 40)
+	p.grove.WriteFile(".grove/MERGE_HEAD", []byte(missing+"\n"+head+"\nside\nm\n"))
+	p.grove.WriteFile(".grove/MERGE_CONFLICTS", []byte("\n"))
+	p.grove.WriteFile("same line", []byte("my half fix\n"))
+	if res := p.grove.RunGrove("commit"); res.ExitCode == 0 || output(p.grove, "rev-parse", "HEAD") != head {
+		t.Fatalf("committed a missing parent: %d %q", res.ExitCode, res.Stdout)
+	}
+	got := output(p.grove, "merge", "--abort")
+	if !strings.Contains(got, "your version of same line is kept") {
+		t.Errorf("abort: %s", got)
+	}
+	p.git.MustRunGit("merge", "--abort")
+	p.same("after abort")
+	assertNoMerge(t, p.grove)
+
+	p.grove.WriteFile(".grove/MERGE_HEAD", []byte("junk\n"))
+	if res := p.grove.RunGrove("merge", "--abort"); !strings.Contains(res.Stderr, "delete it") {
+		t.Errorf("damaged record: %q", res.Stderr)
+	}
+}
+
+func TestMergeResolvingAPathThatChanged(t *testing.T) {
+	t.Parallel()
+	t.Run("renamed by letter case", func(t *testing.T) {
+		t.Parallel()
+		p := conflicted(t)
+		if !worktree.FoldsCase(filepath.Join(p.grove.Dir, ".grove")) {
+			t.Skip("this disk tells letter cases apart")
+		}
+		if err := os.Rename(filepath.Join(p.grove.Dir, "same line"), filepath.Join(p.grove.Dir, "SAME LINE")); err != nil {
+			t.Fatal(err)
+		}
+		p.grove.MustRunGrove("add", "SAME LINE")
+		if got := output(p.grove, "status", "--short"); strings.Contains(got, "UU \"same line\"") {
+			t.Errorf("still in conflict:\n%s", got)
+		}
+	})
+	t.Run("replaced by a link", func(t *testing.T) {
+		t.Parallel()
+		p := conflicted(t)
+		if err := os.Remove(filepath.Join(p.grove.Dir, "same line")); err != nil {
+			t.Fatal(err)
+		}
+		linkFolder(t, t.TempDir(), filepath.Join(p.grove.Dir, "same line"))
+		p.grove.MustRunGrove("add", ".")
+		if got := output(p.grove, "status", "--short"); !strings.Contains(got, "UU \"same line\"") {
+			t.Errorf("the conflict was dropped:\n%s", got)
+		}
+	})
+}
+
+// If something else moves HEAD, the user is told before anything is committed.
+func TestMergeHeadMovedElsewhere(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	base := strings.TrimSpace(p.git.MustRunGit("merge-base", "main", "side").Stdout)
+	p.grove.WriteFile(".grove/refs/heads/main", []byte(base+"\n"))
+	res := p.grove.RunGrove("add", ".")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "HEAD has moved") {
+		t.Fatalf("exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	assertNoMerge(t, p.grove)
+	p.grove.MustRunGrove("add", ".") // said once, and then the user decides
+}
+
+func TestMergeAbortNamesWhatWasStaged(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	p.grove.WriteFile("same line", []byte("staged answer\n"))
+	id := output(p.grove, "hash-object", "same line")
+	p.grove.MustRunGrove("add", "same line")
+	p.grove.WriteFile("same line", []byte("edited again\n"))
+	if got := output(p.grove, "merge", "--abort"); !strings.Contains(got, id) {
+		t.Errorf("the staged version is not named:\n%s", got)
+	}
 }

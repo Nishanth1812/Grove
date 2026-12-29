@@ -52,7 +52,7 @@ func runCommit(c *cli, args []string) error {
 		if message == "" {
 			message = s.merge.Message
 		}
-		id, err := commitMerge(r, head, s.merge, message)
+		id, err := commitMerge(c, r, head, s.merge, message)
 		if err != nil {
 			return err
 		}
