@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
@@ -38,6 +39,15 @@ type state struct {
 	merging bool
 }
 
+// mergeFinished reports whether HEAD is where the merge itself would put it.
+func mergeFinished(r *repo.Repo, m refs.Merge, head string) bool {
+	if head == m.Theirs {
+		return true // a fast-forward
+	}
+	c, err := readCommit(r, head)
+	return err == nil && slices.Equal(c.Parents, []string{m.Ours, m.Theirs})
+}
+
 // readState reads where the repository stands, and removes the records left
 // over after HEAD had moved. The caller holds the lock.
 func readState(r *repo.Repo) (s state, err error) {
@@ -49,8 +59,13 @@ func readState(r *repo.Repo) (s state, err error) {
 	}
 	if s.merging && s.merge.Ours != s.head.ID {
 		s.merging = false
+		finished := mergeFinished(r, s.merge, s.head.ID)
 		if err := refs.EndMerge(r); err != nil {
 			return s, err
+		}
+		// Said once, before conflict markers can be committed unawares.
+		if !finished {
+			return s, fmt.Errorf("HEAD has moved since the merge of %s began, so that merge is forgotten; check grove status before committing", s.merge.Name)
 		}
 	}
 	if s.pending, err = refs.PendingSwitch(r); err != nil {
