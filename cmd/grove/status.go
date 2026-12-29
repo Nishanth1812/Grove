@@ -48,6 +48,19 @@ func runStatus(c *cli, args []string) error {
 		return err
 	}
 
+	pending, err := refs.PendingSwitch(r)
+	if err != nil {
+		return err
+	}
+	if pending != "" && pending != head.ID {
+		// Kept out of --short output, which scripts read.
+		out := c.stdout
+		if short {
+			out = c.stderr
+		}
+		fmt.Fprintf(out, "A switch to %s is unfinished: %s.\n", pending[:7], howToFinish(head))
+	}
+
 	if short {
 		printShortStatus(c, st)
 	} else {

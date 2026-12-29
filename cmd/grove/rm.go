@@ -27,7 +27,7 @@ func runRm(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := r.Lock()
+	unlock, err := lockForChange(r)
 	if err != nil {
 		return err
 	}

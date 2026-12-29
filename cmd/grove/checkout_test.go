@@ -203,3 +203,103 @@ func TestCheckoutNewBranchCommitAndMistakes(t *testing.T) {
 		t.Fatalf("branches changed: %q", got)
 	}
 }
+
+// halfDone leaves twoBranches as a switch from main to other that was cut short.
+func halfDone(t *testing.T) (e *testutil.Env, main, other string) {
+	e = twoBranches(t)
+	main, other = output(e, "rev-parse", "main"), output(e, "rev-parse", "other")
+	e.WriteFile(".grove/CHECKOUT", []byte(other+"\n"))
+	e.WriteFile("changed", []byte("other"))
+	if err := os.RemoveAll(filepath.Join(e.Dir, "folder")); err != nil {
+		t.Fatal(err)
+	}
+	e.WriteFile("folder", []byte("now a file"))
+	e.WriteFile("new/er/b", []byte("b"))
+	return e, main, other
+}
+
+func TestCheckoutFinishesOrUndoesAHalfDoneSwitch(t *testing.T) {
+	for _, c := range []struct{ arg, branch string }{{"other", "other"}, {"main", "main"}} {
+		t.Run(c.branch, func(t *testing.T) {
+			e, main, other := halfDone(t)
+			for _, args := range [][]string{{"commit", "-m", "m"}, {"add", "."}, {"rm", "--cached", "same"}, {"branch", "x"}, {"checkout", "-b", "x"}} {
+				res := e.RunGrove(args...)
+				if res.ExitCode == 0 || !strings.Contains(res.Stderr, "unfinished") {
+					t.Errorf("grove %q: exit=%d stderr=%q", args, res.ExitCode, res.Stderr)
+				}
+			}
+			e.MustRunGrove("branch") // looking is fine
+			if got := output(e, "status"); !strings.Contains(got, "switch to "+other[:7]+" is unfinished") {
+				t.Errorf("status:\n%s", got)
+			}
+			if res := e.MustRunGrove("status", "--short"); strings.Contains(res.Stdout, "unfinished") || !strings.Contains(res.Stderr, "unfinished") {
+				t.Errorf("short status: %q, %q", res.Stdout, res.Stderr)
+			}
+
+			e.MustRunGrove("checkout", c.arg)
+			if got := string(e.ReadFile(".grove/HEAD")); got != "ref: refs/heads/"+c.branch+"\n" || exists(e, ".grove/CHECKOUT") {
+				t.Fatalf("HEAD = %q", got)
+			}
+			matches(t, e, "")
+			want := map[string]string{"main": main, "other": other}[c.branch]
+			if got := output(e, "rev-parse", "HEAD"); got != want {
+				t.Fatalf("at %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestCheckoutKeepsAnEditMadeDuringAHalfDoneSwitch(t *testing.T) {
+	e, _, other := halfDone(t)
+	e.WriteFile("changed", []byte("my edit"))
+	for _, name := range []string{"other", "main"} {
+		if res := e.RunGrove("checkout", name); res.ExitCode == 0 {
+			t.Errorf("checkout %s overwrote an edit", name)
+		}
+	}
+	if string(e.ReadFile("changed")) != "my edit" || string(e.ReadFile(".grove/CHECKOUT")) != other+"\n" {
+		t.Fatal("the edit or the record of the switch is gone")
+	}
+	assertNoLock(t, e)
+}
+
+func TestCheckoutRecordLeftAfterHeadMoved(t *testing.T) {
+	e := twoBranches(t)
+	e.WriteFile(".grove/CHECKOUT", []byte(output(e, "rev-parse", "main")+"\n"))
+	if got := output(e, "status"); strings.Contains(got, "unfinished") {
+		t.Errorf("status:\n%s", got)
+	}
+	e.WriteFile("more", []byte("m"))
+	commitAll(e, "more") // HEAD moves on; the record must be gone by then
+	if exists(e, ".grove/CHECKOUT") {
+		t.Fatal("the record is still there")
+	}
+	e.MustRunGrove("checkout", "other")
+
+	e.WriteFile(".grove/CHECKOUT", []byte("damaged\n"))
+	if res := e.RunGrove("commit", "-m", "m"); res.ExitCode == 0 || !strings.Contains(res.Stderr, "CHECKOUT") {
+		t.Fatalf("exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+}
+
+// Windows will not replace a file that is open, which cuts a real switch short.
+func TestCheckoutCutShortRecordsItself(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("needs a file that cannot be replaced")
+	}
+	e := twoBranches(t)
+	f, err := os.Open(filepath.Join(e.Dir, "changed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if res := e.RunGrove("checkout", "other"); res.ExitCode == 0 {
+		t.Skip("the open file was replaced")
+	}
+	if !exists(e, ".grove/CHECKOUT") || string(e.ReadFile(".grove/HEAD")) != "ref: refs/heads/main\n" {
+		t.Fatalf("HEAD = %q", e.ReadFile(".grove/HEAD"))
+	}
+	f.Close()
+	e.MustRunGrove("checkout", "other")
+	matches(t, e, "")
+}

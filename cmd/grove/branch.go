@@ -21,7 +21,7 @@ func runBranch(c *cli, args []string) error {
 		return listBranches(c, r)
 	}
 
-	unlock, err := r.Lock()
+	unlock, err := lockForChange(r)
 	if err != nil {
 		return err
 	}

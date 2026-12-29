@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/index"
@@ -37,6 +38,22 @@ func runCheckout(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
+	pending, err := refs.PendingSwitch(r)
+	if err != nil {
+		return err
+	}
+	if pending == head.ID { // HEAD had moved: only the record was left
+		if err := refs.EndSwitch(r); err != nil {
+			return err
+		}
+		pending = ""
+	}
+	if pending != "" {
+		if create {
+			return fmt.Errorf("a switch to %s is unfinished; %s", pending[:7], howToFinish(head))
+		}
+		return resume(c, r, head, pending, name)
+	}
 	if create {
 		return newBranch(c, r, head, name)
 	}
@@ -56,8 +73,16 @@ func runCheckout(c *cli, args []string) error {
 	if err := switchFiles(c, r, head.ID, target.ID); err != nil {
 		return err
 	}
-	// Last, so that HEAD names the new commit only once its files are there.
+	return arrive(c, r, target)
+}
+
+// arrive moves HEAD, last, so that it names a commit only once its files are
+// there, and drops the record of the switch.
+func arrive(c *cli, r *repo.Repo, target refs.Head) error {
 	if err := refs.SetHead(r, target); err != nil {
+		return err
+	}
+	if err := refs.EndSwitch(r); err != nil {
 		return err
 	}
 	if target.Branch == "" {
@@ -150,7 +175,55 @@ func switchFiles(c *cli, r *repo.Repo, fromID, toID string) error {
 	if err := s.Check(r.WorkTree, r.Path("objects"), from, foldCase); err != nil {
 		return err
 	}
+	// From here on a failure leaves the folder part way, and the record says so.
+	if err := refs.BeginSwitch(r, toID); err != nil {
+		return err
+	}
 	return apply(r, s, to, staged)
+}
+
+// resume finishes a switch that was cut short, or undoes it if name is where
+// HEAD still is. A file may be as either commit has it, or missing; anything
+// else is somebody's edit and stops it.
+func resume(c *cli, r *repo.Repo, head refs.Head, pending, name string) error {
+	target := head
+	if name != "HEAD" && name != head.Branch {
+		var err error
+		if target, err = findTarget(r, name); err != nil {
+			return err
+		}
+	}
+	if target.ID != pending && target.ID != head.ID {
+		return fmt.Errorf("a switch to %s is unfinished; %s", pending[:7], howToFinish(head))
+	}
+	here, err := commitFiles(r, head.ID)
+	if err != nil {
+		return err
+	}
+	there, err := commitFiles(r, pending)
+	if err != nil {
+		return err
+	}
+	from, to := here, there
+	if target.ID == head.ID {
+		from, to = there, here
+	}
+	foldCase := worktree.FoldsCase(r.GroveDir)
+	s, err := worktree.PlanSwitch(from, to, foldCase)
+	if err != nil {
+		return err
+	}
+	staged, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	if err := s.Check(r.WorkTree, r.Path("objects"), slices.Concat(here, there), foldCase); err != nil {
+		return err
+	}
+	if err := apply(r, s, to, staged); err != nil {
+		return err
+	}
+	return arrive(c, r, target)
 }
 
 // clean refuses unless the staging list and the listed files are as committed.
