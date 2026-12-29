@@ -139,3 +139,14 @@ func TestGitAppliesTheOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestFileNameWithASpaceEndsInATab(t *testing.T) {
+	var out strings.Builder
+	name := `"a/sp ace \"q"`
+	if err := diff.File(&out, name, name, side(t, object.ModeFile, "1\n"), side(t, object.ModeFile, "2\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "--- "+name+"\t\n+++ "+name+"\t\n") {
+		t.Errorf("got %q", out.String())
+	}
+}

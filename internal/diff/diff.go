@@ -407,7 +407,7 @@ func File(w io.Writer, aName, bName string, old, new Side) error {
 	default:
 		// Git ends a name that has a space with a tab, to show where it stops.
 		end := func(name string) string {
-			if strings.Contains(name, " ") && !strings.HasPrefix(name, `"`) {
+			if strings.Contains(name, " ") {
 				return name + "\t"
 			}
 			return name
