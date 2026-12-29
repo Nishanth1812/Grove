@@ -9,7 +9,10 @@ import (
 )
 
 // Labels names the three versions beside the conflict markers.
-type Labels struct{ Ours, Base, Theirs string }
+type Labels struct {
+	Ours, Base, Theirs string
+	Extra              int // characters added to each marker
+}
 
 // Lines combines the changes that ours and theirs each made to base. Where both
 // changed the same lines, or lines that touch, differently, all three versions
@@ -42,8 +45,12 @@ func Lines(base, ours, theirs []byte, labels Labels) (merged []byte, conflicted 
 		s.WriteString(strings.Join(old[from:to], ""))
 		return s.String()
 	}
+	mark := func(c string) string { return strings.Repeat(c, 7+labels.Extra) }
 	block := func(marker, label, text string) {
-		out.WriteString(marker + label + eol + text)
+		if label != "" {
+			marker += " " + label
+		}
+		out.WriteString(marker + eol + text)
 		if text != "" && !strings.HasSuffix(text, "\n") {
 			out.WriteString(eol)
 		}
@@ -82,10 +89,10 @@ func Lines(base, ours, theirs []byte, labels Labels) (merged []byte, conflicted 
 			out.WriteString(others)
 		default:
 			conflicted = true
-			block("<<<<<<< ", labels.Ours, mine)
-			block("||||||| ", labels.Base, strings.Join(old[start:end], ""))
-			block("=======", "", others)
-			out.WriteString(">>>>>>> " + labels.Theirs + eol)
+			block(mark("<"), labels.Ours, mine)
+			block(mark("|"), labels.Base, strings.Join(old[start:end], ""))
+			block(mark("="), "", others)
+			out.WriteString(mark(">") + " " + labels.Theirs + eol)
 		}
 		done, a, b = end, a[i:], b[j:]
 	}

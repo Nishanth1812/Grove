@@ -517,3 +517,89 @@ func TestMergeAbortNamesWhatWasStaged(t *testing.T) {
 		t.Errorf("the staged version is not named:\n%s", got)
 	}
 }
+
+// crissCross leaves two branches that have each merged the other, so that they
+// have two equally good common ancestors. resolve is written where those merges
+// conflict.
+func crissCross(t *testing.T, base, main, side map[string]string, onMain, onSide map[string]string) pair {
+	p := sides(t, base, main, side)
+	p.run("branch", "main-before")
+	merge := func(branch, date string, resolve map[string]string) {
+		for _, env := range []*testutil.Env{p.grove, p.git} {
+			setCommitIdentity(env, "17000000"+date+" +0530")
+		}
+		res := p.grove.RunGrove("merge", branch)
+		p.git.RunGit("merge", "-q", "--no-edit", branch)
+		if res.ExitCode == 0 {
+			return
+		}
+		for path, data := range resolve {
+			p.write(path, data)
+			p.run("add", path)
+		}
+		p.grove.MustRunGrove("commit")
+		message := "Merge branch '" + branch + "'"
+		if branch != "side" {
+			message += " into side"
+		}
+		p.git.MustRunGit("commit", "-q", "-m", message)
+	}
+	merge("side", "10", onMain)
+	p.run("checkout", "side")
+	merge("main-before", "11", onSide)
+	p.run("checkout", "main")
+	p.same("after both merged each other")
+	return p
+}
+
+func TestMergeWithTwoCommonAncestorsMatchesGit(t *testing.T) {
+	t.Parallel()
+	feature := strings.Replace(poem, "one\n", "one\nFEATURE\n", 1)
+	other := strings.Replace(poem, "six\n", "six\nOTHER\n", 1)
+
+	// Starting from one ancestor alone would bring the reverted line back.
+	t.Run("a revert stays reverted", func(t *testing.T) {
+		t.Parallel()
+		p := crissCross(t, map[string]string{"f": poem}, map[string]string{"f": feature}, map[string]string{"f": other}, nil, nil)
+		// The line the older of the two ancestors added.
+		p.write("f", feature)
+		p.commitAt("20", "take the other line out")
+		p.run("merge", "side")
+		p.same("after the merge")
+		if got := p.grove.ReadFile("f"); strings.Contains(string(got), "OTHER") {
+			t.Errorf("the reverted line is back:\n%s", got)
+		}
+	})
+
+	// The two settled one conflict differently, so it is a conflict again, with
+	// the merged ancestors shown between.
+	t.Run("settled differently", func(t *testing.T) {
+		t.Parallel()
+		p := crissCross(t, map[string]string{"f": poem},
+			map[string]string{"f": strings.Replace(poem, "four", "main", 1)},
+			map[string]string{"f": strings.Replace(poem, "four", "side", 1)},
+			map[string]string{"f": strings.Replace(poem, "four", "as main chose", 1)},
+			map[string]string{"f": strings.Replace(poem, "four", "as side chose", 1)})
+		if res := p.grove.RunGrove("merge", "side"); res.ExitCode == 0 {
+			t.Fatalf("expected a conflict: %s", res.Stdout)
+		}
+		p.git.RunGit("merge", "side")
+		p.same("in conflict")
+		p.grove.MustRunGrove("merge", "--abort")
+		p.git.MustRunGit("merge", "--abort")
+		p.same("after abort")
+	})
+
+	t.Run("one ancestor deleted what the other changed", func(t *testing.T) {
+		t.Parallel()
+		p := crissCross(t, map[string]string{"f": poem, "g": "g\n", "bin": "0\x00"},
+			map[string]string{"f": "-", "bin": "1\x00"},
+			map[string]string{"f": feature, "bin": "2\x00"},
+			map[string]string{"f": feature, "bin": "1\x00"},
+			map[string]string{"f": feature, "bin": "1\x00"})
+		p.write("g", "changed\n")
+		p.commitAt("20", "later work")
+		p.run("merge", "side")
+		p.same("after the merge")
+	})
+}

@@ -92,7 +92,9 @@ Where both sides changed the same lines, the file holds all three versions betwe
 
 `grove merge --abort` puts the files and staging list back as your commit has them. A file you had changed while resolving is stored first, and its ID is printed so that `grove cat-file -p <id>` brings it back. A merge cut short while writing files is finished by running it again, or undone the same way.
 
-Unlike Git, renames are not detected (a file renamed on one side and edited on the other is a conflict, and the edit stays under the old name), and where there are two equally good common ancestors one is picked, with a note, rather than the two being combined.
+Where there are several equally good common ancestors, as after two branches have merged into each other, they are first merged with each other, as Git does.
+
+Unlike Git, renames are not detected: a file renamed on one side and edited on the other is a conflict, and the edit stays under the old name.
 
 ### Switching branches
 
