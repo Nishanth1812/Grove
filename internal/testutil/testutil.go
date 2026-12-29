@@ -36,6 +36,15 @@ var (
 	buildErr  error
 )
 
+// Main runs a package's tests, then removes the grove binary built for them.
+func Main(m *testing.M) {
+	code := m.Run()
+	if builtBin != "" {
+		_ = os.RemoveAll(filepath.Dir(builtBin))
+	}
+	os.Exit(code)
+}
+
 // New creates a fresh temporary workspace with isolated Git configuration.
 func New(t *testing.T) *Env {
 	t.Helper()
