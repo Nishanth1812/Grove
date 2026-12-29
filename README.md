@@ -14,6 +14,31 @@ Your history lives in a `.grove/` folder. Blobs, trees, commits and refs are lai
 
 ## Install
 
+### Download a program
+
+Get the file for your system from the [releases page](https://github.com/Nishanth1812/Grove/releases). `<version>` is the release, such as `v0.1.1`.
+
+| System | File |
+|---|---|
+| Windows, Intel or AMD | `grove_<version>_windows_amd64.zip` |
+| Windows, ARM | `grove_<version>_windows_arm64.zip` |
+| macOS, Apple silicon | `grove_<version>_darwin_arm64.tar.gz` |
+| macOS, Intel | `grove_<version>_darwin_amd64.tar.gz` |
+| Linux, Intel or AMD | `grove_<version>_linux_amd64.tar.gz` |
+| Linux, ARM | `grove_<version>_linux_arm64.tar.gz` |
+
+To check that it arrived intact, download `SHA256SUMS` into the same folder and run:
+
+- **Linux:** `sha256sum --ignore-missing -c SHA256SUMS`
+- **macOS:** `shasum -a 256 --ignore-missing -c SHA256SUMS`
+- **Windows (PowerShell):** `Get-FileHash <file>`, then compare the result with that file's line in `SHA256SUMS`.
+
+Unpack it, move `grove` (`grove.exe` on Windows) to a folder on your `PATH`, and run `grove version`.
+
+The programs aren't code-signed, so your system may warn you the first time. On macOS, run `xattr -d com.apple.quarantine grove` if it refuses to open the program. On Windows, if SmartScreen stops it, choose **More info**, then **Run anyway**.
+
+### Or install with Go
+
 You need [Go](https://go.dev/dl/) 1.25.5 or newer.
 
 ```bash
@@ -21,7 +46,7 @@ go install github.com/Nishanth1812/grove/cmd/grove@latest
 grove version
 ```
 
-This puts `grove` in `$(go env GOPATH)/bin`, so make sure that folder is on your `PATH`. There are no prebuilt downloads yet.
+This puts `grove` in `$(go env GOPATH)/bin`, so make sure that folder is on your `PATH`.
 
 You can also build it from a clone:
 
