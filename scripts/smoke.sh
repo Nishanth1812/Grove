@@ -18,7 +18,8 @@ command -v sha256sum >/dev/null || sum="shasum -a 256"
 work=$(mktemp -d)
 trap 'cd /; rm -rf "$work"' EXIT
 cd "$work"
-if [ "$os" = windows ]; then unzip -q "$dir/$file"; else tar -xzf "$dir/$file"; fi
+# Windows' own tar reads zip files. Its Git Bash cannot count on having unzip.
+if [ "$os" = windows ]; then "$SYSTEMROOT/System32/tar.exe" -xf "$dir/$file"; else tar -xzf "$dir/$file"; fi
 for f in LICENSE README.md USAGE.md; do
 	[ -f "$name/$f" ] || { echo "$f is missing from $file" >&2; exit 1; }
 done
