@@ -387,3 +387,25 @@ func TestLinksInsideGroveAreNotFollowed(t *testing.T) {
 		t.Errorf("read %s through a link", id)
 	}
 }
+
+func TestConfigReadsGitSyntax(t *testing.T) {
+	r, err := repo.Init(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(s string) { os.WriteFile(r.Path("config"), []byte(s), 0o644) }
+	write("[core] # main\n\tbare\n\trepositoryformatversion = 0 # c\n[user]\n\tname = \"Jane  Doe\" ; me\n\temail = j@e.com   # x\n")
+	cfg, err := r.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.UserName != "Jane  Doe" || cfg.UserEmail != "j@e.com" {
+		t.Fatalf("got %q %q", cfg.UserName, cfg.UserEmail)
+	}
+	for _, bad := range []string{"[core]\n\trepositoryformatversion = \"0\n", "[core]\n\tnot a key\n\trepositoryformatversion = 0\n", "[core] junk\n\trepositoryformatversion = 0\n"} {
+		write(bad)
+		if _, err := r.Config(); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

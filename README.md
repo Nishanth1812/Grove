@@ -64,6 +64,18 @@ Only added files are committed. `.git` and `.grove` folders are never added, and
 
 Grove does not follow links inside `.grove`: a repository that holds one where a file or folder should be is refused.
 
+### Configuration
+
+`.grove/config` uses Git's config format. Set your name and email there:
+
+```
+[user]
+	name = Your Name
+	email = you@example.com
+```
+
+`GROVE_AUTHOR_NAME`, `GROVE_AUTHOR_EMAIL`, `GROVE_AUTHOR_DATE` and the matching `GROVE_COMMITTER_*` variables override it for one command. Dates are written `<unix-seconds> <+HHMM>`, for example `1700000000 +0530`.
+
 ### Ignoring files
 
 A `.groveignore` file in the project's top folder lists what Grove should not track, so that `grove add .` leaves it out:
