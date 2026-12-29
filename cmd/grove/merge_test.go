@@ -231,6 +231,39 @@ func TestMergeCommitMatchesGit(t *testing.T) {
 	p.same("merging again")
 }
 
+func TestMergeAbort(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	p.git.MustRunGit("merge", "--abort")
+	before := snapshot(t, p.git.Dir)
+
+	// Work done while resolving is kept, and said where.
+	p.grove.WriteFile("same line", []byte("my half fix\n"))
+	p.grove.WriteFile("bin", []byte("my pick\x00"))
+	p.grove.MustRunGrove("add", "bin")
+	p.grove.WriteFile("mine", []byte("untracked\n"))
+	got := output(p.grove, "merge", "--abort")
+	for _, data := range []string{"my half fix\n", "my pick\x00"} {
+		p.grove.WriteFile("probe", []byte(data))
+		if id := output(p.grove, "hash-object", "probe"); !strings.Contains(got, id) || output(p.grove, "cat-file", "-t", id) != "blob" {
+			t.Errorf("%q was not kept: %s", data, got)
+		}
+	}
+	for _, name := range []string{"probe", "mine"} {
+		if err := os.Remove(filepath.Join(p.grove.Dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if now := snapshot(t, p.grove.Dir); !maps.Equal(now, before) {
+		t.Errorf("after abort:\ngrove %v\ngit   %v", now, before)
+	}
+	p.same("after abort")
+	assertNoMerge(t, p.grove)
+	if res := p.grove.RunGrove("merge", "--abort"); res.ExitCode == 0 {
+		t.Error("abort without a merge worked")
+	}
+}
+
 // A merge cut short while writing files can be finished or undone.
 func TestMergeCutShort(t *testing.T) {
 	t.Parallel()
@@ -259,6 +292,14 @@ func TestMergeCutShort(t *testing.T) {
 		}
 		p.grove.RunGrove("merge", "side")
 		p.same("finished")
+	})
+	t.Run("undo", func(t *testing.T) {
+		t.Parallel()
+		p := cut(t)
+		p.grove.MustRunGrove("merge", "--abort")
+		p.git.MustRunGit("merge", "--abort")
+		p.same("undone")
+		assertNoMerge(t, p.grove)
 	})
 	// Left behind after HEAD had moved, the records mean nothing.
 	t.Run("stale", func(t *testing.T) {

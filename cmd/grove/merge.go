@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -15,7 +16,7 @@ import (
 )
 
 const (
-	mergeUsage     = "usage: grove merge (<branch> | <commit>)"
+	mergeUsage     = "usage: grove merge (<branch> | <commit> | --abort)"
 	mergeBaseUsage = "usage: grove merge-base <commit> <commit>"
 )
 
@@ -50,7 +51,7 @@ func bases(r *repo.Repo, a, b string) ([]string, error) {
 }
 
 func runMerge(c *cli, args []string) error {
-	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+	if len(args) != 1 || args[0] == "" || (strings.HasPrefix(args[0], "-") && args[0] != "--abort") {
 		return errors.New(mergeUsage)
 	}
 	r, err := repo.Open(c.cwd)
@@ -68,10 +69,15 @@ func runMerge(c *cli, args []string) error {
 		return err
 	}
 	switch {
+	case args[0] == "--abort":
+		if !s.merging {
+			return errors.New("there is no merge to abort")
+		}
+		return abortMerge(c, r, s.merge)
 	case s.merging && s.pending != "":
 		return resumeMerge(c, r, s, args[0])
 	case s.merging:
-		return fmt.Errorf("a merge of %s is in progress; finish it with grove commit", s.merge.Name)
+		return fmt.Errorf("a merge of %s is in progress; finish it with grove commit, or undo it with grove merge --abort", s.merge.Name)
 	case s.pending != "":
 		return fmt.Errorf("a switch to %s is unfinished; %s", s.pending[:7], howToFinish(s.head))
 	}
@@ -280,4 +286,56 @@ func resumeMerge(c *cli, r *repo.Repo, s state, name string) error {
 		return err
 	}
 	return finishMerge(c, r, s.head, s.merge, sw, res, staged)
+}
+
+// abortMerge puts the folder and the staging list back as HEAD has them. What
+// the user wrote into a file that this overwrites is stored first, and its ID
+// printed.
+func abortMerge(c *cli, r *repo.Repo, m refs.Merge) error {
+	ours, res, err := planMerge(r, m)
+	if err != nil {
+		return err
+	}
+	foldCase := worktree.FoldsCase(r.GroveDir)
+	s, err := worktree.PlanSwitch(res.Folder, ours, foldCase)
+	if err != nil {
+		return err
+	}
+	// A conflict may leave our version in the folder, for the user to change.
+	for _, k := range res.Conflicts {
+		listed := func(e index.Entry) bool { return e.Path == k.Path }
+		if i := slices.IndexFunc(ours, listed); i >= 0 && !slices.ContainsFunc(s.Write, listed) {
+			s.Write = append(s.Write, ours[i])
+		}
+	}
+	s.Keep = func(path string, data []byte) error {
+		id, err := object.Write(r.Path("objects"), object.TypeBlob, data)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(c.stdout, "your version of %s is kept as %s (grove cat-file -p %[2]s)\n", quotePath(filepath.ToSlash(path), false), id)
+		return nil
+	}
+	staged, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	if err := s.Check(r.WorkTree, r.Path("objects"), slices.Concat(ours, res.Folder), foldCase); err != nil {
+		return err
+	}
+	if err := refs.BeginSwitch(r, m.Theirs); err != nil {
+		return err
+	}
+	if err := apply(r, s, ours, staged); err != nil {
+		return err
+	}
+	// The merge record goes first, so that it is never there without its files.
+	if err := refs.EndMerge(r); err != nil {
+		return err
+	}
+	if err := refs.EndSwitch(r); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.stdout, "Merge aborted.")
+	return nil
 }
