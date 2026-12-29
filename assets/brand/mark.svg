@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Grove mark">
+  <rect x="4" y="4" width="112" height="112" rx="22" fill="#0f241c"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 34 62 V 76 C 34 86, 60 84, 60 95" stroke="#52b788" stroke-width="4"/>
+    <path d="M 86 62 V 76 C 86 86, 60 84, 60 95" stroke="#52b788" stroke-width="4"/>
+    <path d="M 60 58 V 95" stroke="#b7e4c7" stroke-width="4.2"/>
+  </g>
+  <polygon points="34,34 48,63 20,63" fill="#40916c"/>
+  <polygon points="86,34 100,63 72,63" fill="#40916c"/>
+  <polygon points="60,18 79,61 41,61" fill="#95d5b2" stroke="#0f241c" stroke-width="4" stroke-linejoin="miter"/>
+  <circle cx="34" cy="75" r="4.5" fill="#0f241c" stroke="#74c69d" stroke-width="2.8"/>
+  <circle cx="86" cy="75" r="4.5" fill="#0f241c" stroke="#74c69d" stroke-width="2.8"/>
+  <circle cx="60" cy="75" r="4.5" fill="#0f241c" stroke="#d8f3dc" stroke-width="2.8"/>
+  <circle cx="60" cy="96" r="5.5" fill="#f6f4ee"/>
+</svg>

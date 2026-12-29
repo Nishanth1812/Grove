@@ -1,34 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Grove logo">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0d261f"/>
-      <stop offset="100%" stop-color="#174235"/>
-    </linearGradient>
-    <linearGradient id="center-tree" x1="0.5" y1="0" x2="0.5" y2="1">
-      <stop offset="0%" stop-color="#95d5b2"/>
-      <stop offset="100%" stop-color="#40916c"/>
-    </linearGradient>
-    <linearGradient id="side-tree" x1="0.5" y1="0" x2="0.5" y2="1">
-      <stop offset="0%" stop-color="#52b788"/>
-      <stop offset="100%" stop-color="#2d6a4f"/>
-    </linearGradient>
-  </defs>
-
-  <rect x="4" y="4" width="112" height="112" rx="26" fill="url(#bg)" stroke="#2d6a4f" stroke-width="1.5"/>
-
+  <!-- Flat print-sharp emblem: zero gradients -->
+  <rect x="4" y="4" width="112" height="112" rx="22" fill="#0f241c"/>
+  <!-- Commit graph branches rising into the three trunks -->
   <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M 35 64 L 35 74 C 35 84, 60 82, 60 92" stroke="#52b788" stroke-width="3"/>
-    <path d="M 85 64 L 85 74 C 85 84, 60 82, 60 92" stroke="#52b788" stroke-width="3"/>
-    <path d="M 60 62 L 60 92" stroke="#95d5b2" stroke-width="3.2"/>
+    <path d="M 34 62 V 76 C 34 86, 60 84, 60 95" stroke="#52b788" stroke-width="4"/>
+    <path d="M 86 62 V 76 C 86 86, 60 84, 60 95" stroke="#52b788" stroke-width="4"/>
+    <path d="M 60 58 V 95" stroke="#b7e4c7" stroke-width="4.2"/>
   </g>
-
-  <path d="M 33.5 37.2 Q 35 34 36.5 37.2 L 47.7 61.6 Q 49 64.5 45.8 64.5 L 24.2 64.5 Q 21 64.5 22.3 61.6 Z" fill="url(#side-tree)"/>
-  <path d="M 83.5 37.2 Q 85 34 86.5 37.2 L 97.7 61.6 Q 99 64.5 95.8 64.5 L 74.2 64.5 Q 71 64.5 72.3 61.6 Z" fill="url(#side-tree)"/>
-
-  <path d="M 58.3 24.4 Q 60 20.6 61.7 24.4 L 77.4 59.8 Q 78.8 63 75.2 63 L 44.8 63 Q 41.2 63 42.6 59.8 Z" fill="url(#center-tree)" stroke="#0d261f" stroke-width="2.5" stroke-linejoin="round"/>
-
-  <circle cx="35" cy="74" r="3.6" fill="#0d261f" stroke="#74c69d" stroke-width="2.2"/>
-  <circle cx="85" cy="74" r="3.6" fill="#0d261f" stroke="#74c69d" stroke-width="2.2"/>
-  <circle cx="60" cy="74" r="3.6" fill="#0d261f" stroke="#b7e4c7" stroke-width="2.2"/>
-  <circle cx="60" cy="92" r="4.6" fill="#0d261f" stroke="#d8f3dc" stroke-width="2.5"/>
+  <!-- Left & right flat geometric crowns -->
+  <polygon points="34,34 48,63 20,63" fill="#40916c"/>
+  <polygon points="86,34 100,63 72,63" fill="#40916c"/>
+  <!-- Center crown cut clean from background -->
+  <polygon points="60,18 79,61 41,61" fill="#95d5b2" stroke="#0f241c" stroke-width="4" stroke-linejoin="miter"/>
+  <!-- Commit nodes: open rings on branches, solid alabaster root -->
+  <circle cx="34" cy="75" r="4.5" fill="#0f241c" stroke="#74c69d" stroke-width="2.8"/>
+  <circle cx="86" cy="75" r="4.5" fill="#0f241c" stroke="#74c69d" stroke-width="2.8"/>
+  <circle cx="60" cy="75" r="4.5" fill="#0f241c" stroke="#d8f3dc" stroke-width="2.8"/>
+  <circle cx="60" cy="96" r="5.5" fill="#f6f4ee"/>
 </svg>
