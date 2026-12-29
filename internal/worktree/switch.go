@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/object"
@@ -98,9 +99,15 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 		versions[key(e.Path)] = append(versions[key(e.Path)], e)
 	}
 	deleted := make(map[string]bool, len(s.Delete))
+	emptied := make(map[string]bool) // folders that lose files
 	touched := make(map[string]bool, len(s.Delete)+len(s.Write))
 	for _, e := range s.Delete {
 		deleted[key(e.Path)], touched[key(e.Path)] = true, true
+		for i := range len(e.Path) {
+			if e.Path[i] == '/' {
+				emptied[key(e.Path[:i])] = true
+			}
+		}
 	}
 	for _, e := range s.Write {
 		touched[key(e.Path)] = true
@@ -120,8 +127,22 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 			case err != nil:
 				return err
 			}
-			if err := ownName(full, info); err != nil {
+			real, err := otherName(full, info)
+			if err != nil {
 				return err
+			}
+			if real != "" {
+				// A short name of something else, so nothing of this name is
+				// here to delete. To write it, the other must be on its way out.
+				other := name[:strings.LastIndexByte(name, '/')+1] + real
+				gone := deleted[key(other)]
+				if info.IsDir() {
+					gone = emptied[key(other)] && onlyDeleted(top, filepath.Join(top, filepath.FromSlash(other)), deleted, key) == nil
+				}
+				if !writing || gone {
+					return nil
+				}
+				return fmt.Errorf("%s is another name for %s, so it is left alone", name, other)
 			}
 			switch {
 			case info.IsDir():
@@ -218,6 +239,14 @@ func (s Switch) Apply(top, objectsDir, tmp string) ([]index.Entry, error) {
 	// Deletions first: they make way for a file that becomes a folder, a folder
 	// that becomes a file and a name that changes only its letter case.
 	for _, e := range s.Delete {
+		// A short name may by now open the file that took its place.
+		other, err := opensOther(top, e.Path)
+		if err != nil {
+			return nil, err
+		}
+		if other {
+			continue
+		}
 		info, err := os.Lstat(full(e.Path))
 		// Gone already, or a folder now stands where the file was.
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && info.IsDir()) {
@@ -254,24 +283,56 @@ func (s Switch) Apply(top, objectsDir, tmp string) ([]index.Entry, error) {
 	return written, nil
 }
 
-// ownName refuses what was opened by a name it does not have: a Windows short
-// name such as GIT~1 opens something else, which could be a repository folder.
-func ownName(full string, info os.FileInfo) error {
+// otherName returns the name of what full opened, if that is not the name it
+// was opened by: a Windows short name such as GIT~1 opens something else, which
+// could be a repository folder.
+func otherName(full string, info os.FileInfo) (string, error) {
 	base := filepath.Base(full)
 	if runtime.GOOS != "windows" || !strings.Contains(base, "~") {
-		return nil
+		return "", nil
 	}
 	real, err := nameOnDisk(filepath.Dir(full), base, info)
-	if err == nil && !strings.EqualFold(real, base) {
+	if err != nil || strings.EqualFold(real, base) {
+		return "", err
+	}
+	return real, nil
+}
+
+// ownName refuses what was opened by a name it does not have.
+func ownName(full string, info os.FileInfo) error {
+	real, err := otherName(full, info)
+	if err == nil && real != "" {
 		err = fmt.Errorf("%s is another name for %s, so it is left alone", full, real)
 	}
 	return err
 }
 
-// shortFirst orders names that could be short names before all others.
+// opensOther reports whether rel, or a folder on the way to it, opens something
+// that has another name.
+func opensOther(top, rel string) (bool, error) {
+	for i := range len(rel) + 1 {
+		if i < len(rel) && rel[i] != '/' {
+			continue
+		}
+		full := filepath.Join(top, filepath.FromSlash(rel[:i]))
+		info, err := os.Lstat(full)
+		if err != nil {
+			return false, nil // nothing there; the caller's own look reports the rest
+		}
+		if real, err := otherName(full, info); err != nil || real != "" {
+			return real != "", err
+		}
+	}
+	return false, nil
+}
+
+// shortFirst orders names that Windows takes as they are for short names, such
+// as LONGFI~1.TXT, before all others. Only those can be a name it gives out.
 func shortFirst(a, b string) int {
 	rank := func(name string) int {
-		if len(name) <= len("12345678.123") && strings.Contains(name, "~") {
+		base, ext, _ := strings.Cut(name, ".")
+		unfit := func(r rune) bool { return r > unicode.MaxASCII || strings.ContainsRune(" .+,;=[]", r) }
+		if strings.Contains(name, "~") && base != "" && len(base) <= 8 && len(ext) <= 3 && !strings.ContainsFunc(base+ext, unfit) {
 			return 0
 		}
 		return 1
@@ -298,6 +359,9 @@ func writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) 
 			var info os.FileInfo
 			if info, err = os.Lstat(dir); err == nil && !info.IsDir() {
 				err = fmt.Errorf("%s is not a folder", dir)
+			}
+			if err == nil {
+				err = ownName(dir, info)
 			}
 		}
 		if err != nil {

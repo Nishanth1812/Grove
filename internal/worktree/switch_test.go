@@ -265,6 +265,12 @@ func TestSwitchKeepsShortLookingNamesApart(t *testing.T) {
 		"longfi~1.txt", "longfilename.txt",
 		"longfo~1", "longfoldername/a",
 		"résumé long name.txt", "rsumlo~1.txt",
+		// Short enough to be short names, but not real ones, so they get their own.
+		"p1/a b~1", "p1/ab~1~1",
+		"p2/.a~1", "p2/a~1~1",
+		"p3/a é~1", "p3/a~1~1",
+		"p4/a b~1/f", "p4/ab~1~1/f",
+		"p5/.a~1/x", "p5/a~1~1/y",
 	} {
 		to = append(to, stored(t, objects, path, path))
 		want[path] = path
