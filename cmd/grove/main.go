@@ -43,8 +43,8 @@ var commands = []command{
 	{name: "diff", usage: "grove diff [--staged | <commit> <commit>]", summary: "Show line-by-line changes", run: runDiff},
 	{name: "merge-base", usage: "grove merge-base <commit> <commit>", summary: "Find the common ancestor of two commits", run: runMergeBase},
 	{name: "merge", usage: "grove merge (<branch> | <commit> | --abort)", summary: "Join two development histories", run: runMerge},
-	{name: "undo", summary: "Reverse the last repository change"},
-	{name: "redo", summary: "Reapply the last undone change"},
+	{name: "undo", summary: "Reverse the last repository change (not built yet)"},
+	{name: "redo", summary: "Reapply the last undone change (not built yet)"},
 	{name: "version", usage: "grove version", summary: "Show which version this is", run: runVersion},
 	{name: "help", usage: "grove help [<command>]", summary: "Show available commands"},
 }
