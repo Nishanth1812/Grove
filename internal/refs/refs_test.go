@@ -315,3 +315,16 @@ func TestSetHead(t *testing.T) {
 		t.Fatalf("a refused change left HEAD as %q", got)
 	}
 }
+
+// A name the disk cannot hold must be refused here, before HEAD is pointed at it.
+func TestCheckNewBranchRefusesANameTooLongForTheDisk(t *testing.T) {
+	r := newRepo(t)
+	if err := refs.CheckNewBranch(r, strings.Repeat("x", 200)); err != nil {
+		t.Errorf("200 characters: %v", err)
+	}
+	for _, name := range []string{strings.Repeat("x", 300), "a/" + strings.Repeat("x", 300)} {
+		if err := refs.CheckNewBranch(r, name); err == nil {
+			t.Errorf("%.20q...: expected an error", name)
+		}
+	}
+}

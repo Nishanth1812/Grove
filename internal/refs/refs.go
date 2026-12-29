@@ -130,13 +130,26 @@ func CheckNewBranch(r *repo.Repo, name string) error {
 	if err := ValidateBranchName(name); err != nil {
 		return err
 	}
+	// No system holds a longer file name, and looking under a folder that does
+	// not exist yet would not say so.
+	for _, part := range strings.Split(name, "/") {
+		if len(part) > 255 {
+			return fmt.Errorf("branch name is too long: %.40s...", name)
+		}
+	}
 	path := branchPath(r, name)
 	// Checked first: looking at path itself would pass through a linked parent.
 	if err := checkRefFolders(r, path); err != nil {
 		return err
 	}
 	// A folder with no files in it is left over from a failed write, not a branch.
-	if info, err := os.Lstat(path); err == nil && (!info.IsDir() || removeEmptyDirs(path) != nil) {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil: // such as a name too long for the disk
+		return err
+	case !info.IsDir() || removeEmptyDirs(path) != nil:
 		return fmt.Errorf("%w: %s (or branches under %s/)", ErrBranchExists, name, name)
 	}
 	return nil
