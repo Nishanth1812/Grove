@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -302,4 +305,67 @@ func TestCheckoutCutShortRecordsItself(t *testing.T) {
 	f.Close()
 	e.MustRunGrove("checkout", "other")
 	matches(t, e, "")
+}
+
+// snapshot lists the project under dir: each file with its content and whether
+// it can be run, and each folder, so that one left empty shows up.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	fsys := os.DirFS(dir)
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == "." {
+			return err
+		}
+		if d.IsDir() {
+			if path == ".git" || path == ".grove" {
+				return fs.SkipDir
+			}
+			got[path] = "folder"
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		data, err := fs.ReadFile(fsys, path)
+		got[path] = fmt.Sprintf("%t %q", info.Mode()&0o100 != 0, data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestCheckoutLeavesTheFolderGitWould(t *testing.T) {
+	e := twoBranches(t)
+	other := output(e, "rev-parse", "other")
+	// Real Git, given the same objects and branches.
+	git := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if res := e.RunGitIn(git, args...); res.ExitCode != 0 {
+			t.Fatalf("git %v: %s", args, res.Stderr)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	for _, sub := range []string{"objects", "refs"} {
+		if err := os.CopyFS(filepath.Join(git, ".git", sub), os.DirFS(filepath.Join(e.Dir, ".grove", sub))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("reset", "-q", "--hard")
+	e.WriteFile("mine", []byte("untracked"))
+	if err := os.WriteFile(filepath.Join(git, "mine"), []byte("untracked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, to := range []string{"other", "main", other, "main"} {
+		e.MustRunGrove("checkout", to)
+		run("checkout", "-q", to)
+		if got, want := snapshot(t, e.Dir), snapshot(t, git); !maps.Equal(got, want) {
+			t.Fatalf("after checkout %s:\ngrove %v\ngit   %v", to, got, want)
+		}
+	}
 }
