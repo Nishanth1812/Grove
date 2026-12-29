@@ -1,0 +1,91 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// sameDiff checks that "diff" prints what Git does, apart from the line of code
+// Git names after the @@ signs, and returns it.
+func (p pair) sameDiff(args ...string) string {
+	p.grove.T.Helper()
+	grove := p.grove.MustRunGrove(append([]string{"diff"}, args...)...).Stdout
+	git := p.git.MustRunGit(append([]string{"diff", "--no-renames", "--no-indent-heuristic"}, args...)...).Stdout
+	git = regexp.MustCompile(`(?m)^(@@[^@\n]*@@).*$`).ReplaceAllString(git, "$1")
+	if grove != git {
+		p.grove.T.Fatalf("diff %q differs\ngrove:\n%s\ngit:\n%s", args, grove, git)
+	}
+	return grove
+}
+
+// changedProject is a commit followed by every kind of change to the folder.
+func changedProject(t *testing.T) pair {
+	p := newPair(t)
+	setCommitIdentity(p.grove, "1700000000 +0530")
+	setCommitIdentity(p.git, "1700000000 +0530")
+	for path, data := range map[string]string{
+		"edit": "one\ntwo\nthree\n", "gone": "g\n", "sub/deep/with space": "s\n", "bin": "a\x00b",
+		"same": "s\n", "swap": "a file\n", "crlf": "a\r\nb\r\n", "staged": "old\n",
+	} {
+		p.write(path, data)
+	}
+	p.add(".")
+	p.commit("one")
+	for path, data := range map[string]string{
+		"edit": "one\n2\nthree\nfour", "sub/deep/with space": "t\n", "bin": "a\x00c", "crlf": "a\r\nc\r\n",
+		"untracked": "u\n",
+	} {
+		p.write(path, data)
+	}
+	p.remove("gone")
+	p.remove("swap")
+	p.write("swap/inside", "now a folder\n")
+	return p
+}
+
+func TestDiffOfTheFolderMatchesGit(t *testing.T) {
+	p := changedProject(t)
+	if p.sameDiff() == "" {
+		t.Fatal("nothing shown")
+	}
+	// Once staged, a change is no longer in this diff.
+	p.add("edit")
+	if got := p.sameDiff(); strings.Contains(got, "a/edit") {
+		t.Errorf("edit is staged:\n%s", got)
+	}
+	// Run from a folder inside, it still shows the whole project.
+	res := p.grove.RunGroveIn(filepath.Join(p.grove.Dir, "sub"), "diff")
+	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "a/bin") {
+		t.Errorf("from sub: exit=%d stdout=%q", res.ExitCode, res.Stdout)
+	}
+	assertNoLock(t, p.grove)
+}
+
+func TestDiffOfACleanFolderAndMistakes(t *testing.T) {
+	e := initEnv(t)
+	if got := output(e, "diff"); got != "" {
+		t.Errorf("empty project: %q", got)
+	}
+	e.WriteFile("a", []byte("a\n"))
+	e.MustRunGrove("add", "a")
+	// A file saved again with the same content is not a change.
+	e.WriteFile("a", []byte("a\n"))
+	if got := output(e, "diff"); got != "" {
+		t.Errorf("unchanged: %q", got)
+	}
+	if err := os.Remove(filepath.Join(e.Dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	linkFolder(t, t.TempDir(), filepath.Join(e.Dir, "a"))
+	if res := e.MustRunGrove("diff"); res.Stdout != "" || !strings.Contains(res.Stderr, "a is no longer a regular file") {
+		t.Errorf("link: stdout=%q stderr=%q", res.Stdout, res.Stderr)
+	}
+	for _, args := range [][]string{{"diff", "x"}, {"diff", "--nope"}} {
+		if res := e.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
+			t.Errorf("grove %q: exit=%d stdout=%q", args, res.ExitCode, res.Stdout)
+		}
+	}
+}

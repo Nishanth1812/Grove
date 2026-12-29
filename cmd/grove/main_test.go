@@ -122,7 +122,7 @@ func TestUnknownCommand(t *testing.T) {
 }
 
 func TestPlaceholderCommand(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "diff")
+	code, stdout, stderr := runCLI(t, "merge")
 	if code == 0 {
 		t.Fatal("expected non-zero exit code for unimplemented command")
 	}
