@@ -5,22 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
 	"github.com/Nishanth1812/grove/internal/diff"
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/object"
+	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
 	"github.com/Nishanth1812/grove/internal/worktree"
 )
 
-const diffUsage = "usage: grove diff"
+const diffUsage = "usage: grove diff [--staged]"
 
 // runDiff only reads, so it takes no lock.
 func runDiff(c *cli, args []string) error {
-	if len(args) != 0 {
+	staged := len(args) == 1 && args[0] == "--staged"
+	if len(args) != 0 && !staged {
 		return errors.New(diffUsage)
 	}
 	r, err := repo.Open(c.cwd)
@@ -28,7 +32,12 @@ func runDiff(c *cli, args []string) error {
 		return err
 	}
 	out := bufio.NewWriter(c.stdout)
-	if err := diffFolder(out, c.stderr, r); err != nil {
+	if staged {
+		err = diffStaged(out, r)
+	} else {
+		err = diffFolder(out, c.stderr, r)
+	}
+	if err != nil {
 		return err
 	}
 	return out.Flush()
@@ -66,6 +75,59 @@ func diffFolder(out, warn io.Writer, r *repo.Repo) error {
 			return err
 		}
 		if err := writeDiff(out, change.Path, was, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// diffStaged shows what the next commit would change.
+func diffStaged(out io.Writer, r *repo.Repo) error {
+	head, err := refs.ReadHead(r)
+	if err != nil {
+		return err
+	}
+	committed, err := commitFiles(r, head.ID)
+	if err != nil {
+		return err
+	}
+	staged, err := loadIndex(r)
+	if err != nil {
+		return err
+	}
+	return diffLists(out, r, committed, staged)
+}
+
+// diffLists shows how one list of stored files became another.
+func diffLists(out io.Writer, r *repo.Repo, from, to []index.Entry) error {
+	old, new := make(map[string]index.Entry, len(from)), make(map[string]index.Entry, len(to))
+	for _, e := range from {
+		old[e.Path] = e
+	}
+	for _, e := range to {
+		new[e.Path] = e
+	}
+	all := maps.Clone(old)
+	maps.Copy(all, new)
+	for _, path := range slices.Sorted(maps.Keys(all)) {
+		a, had := old[path]
+		b, has := new[path]
+		if had && has && a.ID == b.ID && a.Mode == b.Mode {
+			continue
+		}
+		var was, now diff.Side
+		var err error
+		if had {
+			if was, err = blobSide(r, a); err != nil {
+				return err
+			}
+		}
+		if has {
+			if now, err = blobSide(r, b); err != nil {
+				return err
+			}
+		}
+		if err := writeDiff(out, path, was, now); err != nil {
 			return err
 		}
 	}

@@ -89,3 +89,26 @@ func TestDiffOfACleanFolderAndMistakes(t *testing.T) {
 		}
 	}
 }
+
+func TestDiffStagedMatchesGit(t *testing.T) {
+	p := changedProject(t)
+	if got := p.sameDiff("--staged"); got != "" {
+		t.Fatalf("nothing is staged: %q", got)
+	}
+	p.add(".")
+	p.write("edit", "changed again after staging\n")
+	if got := p.sameDiff("--staged"); strings.Contains(got, "after staging") || !strings.Contains(got, "a/edit") {
+		t.Fatalf("staged diff:\n%s", got)
+	}
+	p.sameDiff() // and only the later edit is left unstaged
+}
+
+func TestDiffStagedBeforeTheFirstCommit(t *testing.T) {
+	p := newPair(t)
+	p.write("a", "a\n")
+	p.write("d/b", "")
+	p.add(".")
+	if p.sameDiff("--staged") == "" {
+		t.Fatal("nothing shown")
+	}
+}
