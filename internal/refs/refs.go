@@ -207,8 +207,9 @@ func ValidateBranchName(name string) error {
 	return nil
 }
 
-// Resolve turns HEAD, a branch name, a full ID or a unique short ID into a
-// full object ID, trying them in that order.
+// Resolve turns HEAD, a full ID, a branch name or a unique short ID into a full
+// object ID, trying them in that order. As in Git, a branch cannot take over a
+// full ID.
 func Resolve(r *repo.Repo, rev string) (string, error) {
 	if rev == "HEAD" {
 		head, err := ReadHead(r)
@@ -221,7 +222,7 @@ func Resolve(r *repo.Repo, rev string) (string, error) {
 		return head.ID, nil
 	}
 
-	if ValidateBranchName(rev) == nil {
+	if _, err := hex.DecodeString(rev); (err != nil || len(rev) != 40) && ValidateBranchName(rev) == nil {
 		id, err := ReadBranch(r, rev)
 		if err != nil || id != "" {
 			return id, err

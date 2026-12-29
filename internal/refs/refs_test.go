@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Nishanth1812/grove/internal/object"
@@ -213,12 +214,20 @@ func TestResolvePrecedenceAndAmbiguity(t *testing.T) {
 	blob, err := object.Write(r.Path("objects"), object.TypeBlob, []byte("x"))
 	must(t, err)
 
-	// A branch name wins over a short or full object ID spelled the same way.
-	for _, name := range []string{blob[:6], blob} {
-		must(t, refs.CreateBranch(r, name, idA))
-		if got, err := refs.Resolve(r, name); err != nil || got != idA {
-			t.Errorf("Resolve(%q) = %q, %v; want the branch", name, got, err)
+	// A branch name wins over a short object ID spelled the same way. A full ID
+	// always means the object, as in Git.
+	for name, want := range map[string]string{blob[:6]: idA, blob: blob, strings.ToUpper(blob): blob} {
+		if name != strings.ToUpper(blob) {
+			must(t, refs.CreateBranch(r, name, idA))
 		}
+		if got, err := refs.Resolve(r, name); err != nil || got != want {
+			t.Errorf("Resolve(%q) = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	// A full ID of a missing object is not looked up as a branch.
+	must(t, refs.CreateBranch(r, idB, idA))
+	if _, err := refs.Resolve(r, idB); !errors.Is(err, refs.ErrUnknownRevision) {
+		t.Errorf("Resolve(missing full ID): %v", err)
 	}
 
 	// Two object files sharing a prefix.
