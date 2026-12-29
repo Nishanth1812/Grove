@@ -295,3 +295,23 @@ func TestLinkedRefFoldersAreNotFollowed(t *testing.T) {
 		t.Fatalf("outside folder = %v, want %v", names, want)
 	}
 }
+
+func TestSetHead(t *testing.T) {
+	r := newRepo(t)
+	must(t, refs.SetHead(r, refs.Head{Branch: "feature/x"}))
+	if got := readFile(t, r.Path("HEAD")); got != "ref: refs/heads/feature/x\n" {
+		t.Fatalf("HEAD = %q", got)
+	}
+	must(t, refs.SetHead(r, refs.Head{ID: idA}))
+	if got := readFile(t, r.Path("HEAD")); got != idA+"\n" {
+		t.Fatalf("HEAD = %q", got)
+	}
+	for _, bad := range []refs.Head{{Branch: "a..b"}, {Branch: "../x"}, {ID: "nope"}, {}} {
+		if err := refs.SetHead(r, bad); err == nil {
+			t.Errorf("SetHead(%+v): expected an error", bad)
+		}
+	}
+	if got := readFile(t, r.Path("HEAD")); got != idA+"\n" {
+		t.Fatalf("a refused change left HEAD as %q", got)
+	}
+}

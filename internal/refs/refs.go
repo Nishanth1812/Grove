@@ -71,6 +71,18 @@ func UpdateHead(r *repo.Repo, head Head, id string) error {
 	return writeRef(r, branchPath(r, head.Branch), id)
 }
 
+// SetHead points HEAD at head.Branch, or straight at the commit head.ID when no
+// branch is named. The caller holds the repository lock.
+func SetHead(r *repo.Repo, head Head) error {
+	if head.Branch == "" {
+		return writeRef(r, r.Path("HEAD"), head.ID)
+	}
+	if err := ValidateBranchName(head.Branch); err != nil {
+		return err
+	}
+	return replace(r, r.Path("HEAD"), symbolicPrefix+headsPrefix+head.Branch)
+}
+
 // ReadBranch returns the commit ID of a branch, or "" if there is no such branch.
 func ReadBranch(r *repo.Repo, name string) (string, error) {
 	if err := ValidateBranchName(name); err != nil {
@@ -247,12 +259,17 @@ func isID(s string) bool {
 	return err == nil && len(s) == 40 && s == strings.ToLower(s)
 }
 
-// writeRef replaces a ref file through a temporary file and a rename, so a
-// crash leaves either the old ID or the new one.
+// writeRef replaces a ref file with a commit ID.
 func writeRef(r *repo.Repo, path, id string) error {
 	if !isID(id) {
 		return fmt.Errorf("write ref: %q is not a commit ID", id)
 	}
+	return replace(r, path, id)
+}
+
+// replace writes one line to a ref file through a temporary file and a rename,
+// so a crash leaves either the old line or the new one.
+func replace(r *repo.Repo, path, line string) error {
 	if err := checkRefFolders(r, path); err != nil {
 		return err
 	}
@@ -266,7 +283,7 @@ func writeRef(r *repo.Repo, path, id string) error {
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }() // nothing to remove once renamed
 
-	_, err = tmp.WriteString(id + "\n")
+	_, err = tmp.WriteString(line + "\n")
 	if err == nil {
 		err = tmp.Sync()
 	}
