@@ -454,15 +454,13 @@ func TestAddAfterAFolderChangedLetterCase(t *testing.T) {
 		t.Fatalf("add dir/a.txt listed %q", got)
 	}
 
-	// As with Git, the deleted file stays listed until "add ." is run.
+	// Unlike Git, adding the folder under its new spelling takes the deleted
+	// file off: a commit with both dir and Dir cannot be checked out where
+	// letter case is ignored.
 	env = setup()
 	env.MustRunGrove("add", "Dir")
-	if got := staged(env); got != "Dir/b.txt dir/a.txt" {
-		t.Fatalf("add Dir listed %q", got)
-	}
-	env.MustRunGrove("add", ".")
 	if got := staged(env); got != "Dir/b.txt" {
-		t.Fatalf("add . listed %q", got)
+		t.Fatalf("add Dir listed %q", got)
 	}
 }
 
@@ -842,6 +840,48 @@ func TestAddOfAnEmptyFolderDropsTheFileItReplaced(t *testing.T) {
 	}
 	e.MustRunGrove("add", "Foo")
 	if got := output(e, "ls-files", "--stage"); got != "" {
+		t.Fatalf("staged %q", got)
+	}
+}
+
+func TestRmShowsHelp(t *testing.T) {
+	e := initEnv(t)
+	for _, args := range [][]string{{"rm", "-h"}, {"rm", "--cached", "-h"}, {"rm", "--cached", "--help"}} {
+		if res := e.RunGrove(args...); res.ExitCode != 0 || !strings.HasPrefix(res.Stdout, "usage: grove rm") {
+			t.Errorf("grove %q: exit=%d stdout=%q stderr=%q", args, res.ExitCode, res.Stdout, res.Stderr)
+		}
+	}
+}
+
+func TestAddAllKeepsTheOtherSpellingWhenBothWereListed(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	e := initEnv(t)
+	e.WriteFile("A.txt", []byte("x"))
+	id := output(e, "hash-object", "-w", "A.txt")
+	e.WriteFile(".grove/grove-index", []byte("grove-index 1\n100644 "+id+" 1 0 \"A.txt\"\n100644 "+id+" 1 0 \"a.txt\"\n"))
+	// The one file on disk now has a third spelling.
+	if err := os.Rename(filepath.Join(e.Dir, "A.txt"), filepath.Join(e.Dir, "a.TXT")); err != nil {
+		t.Fatal(err)
+	}
+	e.MustRunGrove("add", ".")
+	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "A.txt a.txt" {
+		t.Fatalf("staged %q", got)
+	}
+}
+
+func TestAddOfAFolderThatChangedCaseDropsWhatLeftIt(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	e := initEnv(t)
+	e.WriteFile("foo/bar.txt", []byte("b"))
+	e.WriteFile("foo/stays.txt", []byte("s"))
+	e.MustRunGrove("add", ".")
+	if err := os.RemoveAll(filepath.Join(e.Dir, "foo")); err != nil {
+		t.Fatal(err)
+	}
+	e.WriteFile("Foo/other.txt", []byte("o"))
+	e.WriteFile("Foo/stays.txt", []byte("s"))
+	e.MustRunGrove("add", "Foo")
+	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "Foo/other.txt Foo/stays.txt" {
 		t.Fatalf("staged %q", got)
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -136,19 +137,35 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 			}
 		}
 	}
-	// replaced reports whether path is a target or lies inside one.
+	full := func(rel string) string { return filepath.Join(r.WorkTree, filepath.FromSlash(rel)) }
+	// same reports whether two spellings open the same file or folder.
+	same := func(a, b string) bool {
+		x, errA := os.Lstat(full(a))
+		y, errB := os.Lstat(full(b))
+		return errA == nil && errB == nil && os.SameFile(x, y)
+	}
+	folders := make(map[string]string) // targets that are folders, by lower-case path
+	for _, t := range targets {
+		if t.isDir {
+			folders[strings.ToLower(t.rel)] = t.rel
+		}
+	}
+	// replaced reports whether path is a target or lies inside one, however the
+	// folder is spelled where the disk ignores letter case.
 	replaced := func(path string) bool {
 		if rels[""] || rels[path] {
 			return true
 		}
 		for i := range len(path) {
-			if path[i] == '/' && rels[path[:i]] {
+			if path[i] != '/' {
+				continue
+			}
+			if dir, ok := folders[strings.ToLower(path[:i])]; rels[path[:i]] || ok && same(path[:i], dir) {
 				return true
 			}
 		}
 		return false
 	}
-	full := func(rel string) string { return filepath.Join(r.WorkTree, filepath.FromSlash(rel)) }
 
 	// keeps reports whether path leads to a link or a special file, itself or at
 	// a folder on the way. Grove cannot store those, so what was staged stays
@@ -171,10 +188,12 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 
 	old := make(map[string]index.Entry, len(entries))
 	folded := make(map[string]index.Entry, len(entries)) // by lower-case path
+	spellings := make(map[string]int, len(entries))      // listed paths per lower-case path
 	var kept []index.Entry
 	for _, e := range entries {
 		old[e.Path] = e
 		folded[strings.ToLower(e.Path)] = e
+		spellings[strings.ToLower(e.Path)]++
 		if parents[e.Path] {
 			continue
 		}
@@ -186,13 +205,8 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 
 	started := time.Now()
 	added := make(map[string]string, len(files)) // lower-case path to path
-	addedDirs := make(map[string]string)         // the same for their folders
+	addedDirs := maps.Clone(folders)             // the same for their folders
 	exact := make(map[string]bool, len(files))
-	for _, t := range targets {
-		if t.isDir {
-			addedDirs[strings.ToLower(t.rel)] = t.rel
-		}
-	}
 	type stored struct {
 		info os.FileInfo
 		id   string
@@ -230,6 +244,11 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		prev, ok := old[f]
 		if !ok {
 			prev, ok = folded[strings.ToLower(f)]
+			// With two spellings already listed, a third would make three
+			// files of one. Stage it as one of the two.
+			if spellings[strings.ToLower(f)] > 1 && same(prev.Path, f) {
+				f = prev.Path
+			}
 		}
 		if ok && runtime.GOOS == "windows" {
 			mode = prev.Mode
@@ -267,12 +286,6 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		}
 	}
 
-	// same reports whether two spellings open the same file or folder.
-	same := func(a, b string) bool {
-		x, errA := os.Lstat(full(a))
-		y, errB := os.Lstat(full(b))
-		return errA == nil && errB == nil && os.SameFile(x, y)
-	}
 	// shortcut: lists a folder once per renamed file, so it is slow right after
 	// a large folder changes letter case; cache the listings if that matters.
 	return slices.DeleteFunc(kept, func(e index.Entry) bool {
