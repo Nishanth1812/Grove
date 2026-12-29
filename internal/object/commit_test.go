@@ -194,3 +194,16 @@ func checkSig(t *testing.T, label string, got, want object.Signature) {
 		t.Errorf("%s tz offset = %d, want %d", label, gotOff, wantOff)
 	}
 }
+
+func TestParseTZOffsetRefusesExtraSigns(t *testing.T) {
+	for _, bad := range []string{"+01+5", "++100", "+0-30", "0530"} {
+		if _, err := object.ParseTZOffset(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	for _, good := range []string{"+0530", "-0800", "+0000"} {
+		if _, err := object.ParseTZOffset(good); err != nil {
+			t.Errorf("%q: %v", good, err)
+		}
+	}
+}

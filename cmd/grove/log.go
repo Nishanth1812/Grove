@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/object"
@@ -29,19 +30,29 @@ func runLog(c *cli, args []string) error {
 		return err
 	}
 
-	visited := make(map[string]bool)
+	commit, err := readCommit(r, current)
+	if err != nil {
+		return err
+	}
+	// Newest first across all parents, as Git does: print the newest commit
+	// waiting, then queue its parents.
+	type queued struct {
+		id     string
+		commit object.Commit
+	}
+	queue := []queued{{current, commit}}
+	seen := map[string]bool{current: true}
 	first := true
 
-	for current != "" {
-		if visited[current] {
-			return fmt.Errorf("cycle detected in commit history at %s", current)
+	for len(queue) > 0 {
+		next := 0
+		for i := 1; i < len(queue); i++ {
+			if queue[i].commit.Committer.When.After(queue[next].commit.Committer.When) {
+				next = i
+			}
 		}
-		visited[current] = true
-
-		commit, err := readCommit(r, current)
-		if err != nil {
-			return err
-		}
+		current, commit := queue[next].id, queue[next].commit
+		queue = slices.Delete(queue, next, next+1)
 
 		if !first {
 			fmt.Fprintln(c.stdout)
@@ -49,6 +60,13 @@ func runLog(c *cli, args []string) error {
 		first = false
 
 		fmt.Fprintf(c.stdout, "commit %s\n", current)
+		if len(commit.Parents) > 1 {
+			fmt.Fprint(c.stdout, "Merge:")
+			for _, p := range commit.Parents {
+				fmt.Fprintf(c.stdout, " %s", p[:7])
+			}
+			fmt.Fprintln(c.stdout)
+		}
 		fmt.Fprintf(c.stdout, "Author: %s <%s>\n", commit.Author.Name, commit.Author.Email)
 		fmt.Fprintf(c.stdout, "Date:   %s\n\n", commit.Author.When.Format(logDateLayout))
 
@@ -61,10 +79,17 @@ func runLog(c *cli, args []string) error {
 			}
 		}
 
-		if len(commit.Parents) == 0 {
-			break
+		for _, p := range commit.Parents {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			parent, err := readCommit(r, p)
+			if err != nil {
+				return err
+			}
+			queue = append(queue, queued{p, parent})
 		}
-		current = commit.Parents[0]
 	}
 
 	return nil

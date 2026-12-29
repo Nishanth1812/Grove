@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,12 +32,16 @@ func runCommitTree(c *cli, args []string) error {
 				return fmt.Errorf("missing value for -m")
 			}
 			i++
-			if hasMsg {
-				message += "\n\n" + args[i]
-			} else {
-				message = args[i]
-				hasMsg = true
+			// As git commit-tree: a blank line between paragraphs, each ending
+			// its own line, and nothing for an empty one at the start.
+			if message != "" {
+				message += "\n"
 			}
+			message += args[i]
+			if message != "" && !strings.HasSuffix(message, "\n") {
+				message += "\n"
+			}
+			hasMsg = true
 		default:
 			if strings.HasPrefix(args[i], "-") {
 				return fmt.Errorf("unknown flag %q", args[i])
@@ -75,7 +80,14 @@ func runCommitTree(c *cli, args []string) error {
 		if pObj.Type != object.TypeCommit {
 			return fmt.Errorf("parent %s is a %s, not a commit", pObj.ID, pObj.Type)
 		}
-		resolvedParents = append(resolvedParents, pObj.ID)
+		// Git records a parent once.
+		if !slices.Contains(resolvedParents, pObj.ID) {
+			resolvedParents = append(resolvedParents, pObj.ID)
+		}
+	}
+
+	if _, err := object.DecodeTree(treeObj.Data); err != nil {
+		return fmt.Errorf("tree %s: %w", treeObj.ID, err)
 	}
 
 	id, err := storeCommit(r, treeObj.ID, resolvedParents, message)

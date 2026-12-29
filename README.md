@@ -54,7 +54,7 @@ Implemented commands so far:
 - `grove write-tree` — turn the staging list into tree objects
 - `grove ls-tree [-r] <tree-id>` — list entries in a tree object (recursively with `-r`)
 - `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` — create a commit object pointing to a tree
-- `grove log [<rev>]` — walk commit history newest-first, from `HEAD` by default
+- `grove log [<rev>]` — walk commit history newest-first through every parent, from `HEAD` by default
 - `grove commit -m <message>` — commit what is staged and move the current branch to the new commit
 - `grove branch [<name>]` — list branches, or create one at the current commit
 - `grove rev-parse <rev>` — turn `HEAD`, a branch name or a short ID into a full ID
