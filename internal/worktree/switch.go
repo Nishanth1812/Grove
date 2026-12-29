@@ -283,9 +283,16 @@ func writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) 
 	if err != nil {
 		return nil, err
 	}
+	defer os.Remove(tmp) // gone already unless something fails
 	_, err = f.Write(obj.Data)
 	if err := errors.Join(err, f.Close()); err != nil {
 		return nil, err
+	}
+	// Windows will not replace a read-only file.
+	if info, err := os.Lstat(target); runtime.GOOS == "windows" && err == nil && info.Mode().IsRegular() && info.Mode()&0o200 == 0 {
+		if err := os.Chmod(target, 0o666); err != nil {
+			return nil, err
+		}
 	}
 	if err := repo.Rename(tmp, target); err != nil {
 		return nil, err
