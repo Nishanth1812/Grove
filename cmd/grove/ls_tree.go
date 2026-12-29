@@ -56,7 +56,7 @@ func printTree(objectsDir, treeID, prefix string, recursive bool, out io.Writer)
 			continue
 		}
 
-		if _, err := fmt.Fprintf(out, "%s %s %s\t%s\n", object.DisplayMode(e.Mode), object.EntryType(e.Mode), e.ID, displayPath); err != nil {
+		if _, err := fmt.Fprintf(out, "%s %s %s\t%s\n", object.DisplayMode(e.Mode), object.EntryType(e.Mode), e.ID, quotePath(displayPath, false)); err != nil {
 			return err
 		}
 	}

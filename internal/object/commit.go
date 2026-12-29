@@ -44,6 +44,10 @@ func ParseTZOffset(s string) (int, error) {
 	if len(s) != 5 || (s[0] != '+' && s[0] != '-') {
 		return 0, fmt.Errorf("invalid timezone offset %q", s)
 	}
+	// Atoi alone would take a second sign, as in "+01+5".
+	if strings.Trim(s[1:], "0123456789") != "" {
+		return 0, fmt.Errorf("invalid timezone offset %q", s)
+	}
 	hours, err1 := strconv.Atoi(s[1:3])
 	mins, err2 := strconv.Atoi(s[3:5])
 	if err1 != nil || err2 != nil || hours < 0 || hours > 23 || mins < 0 || mins > 59 {

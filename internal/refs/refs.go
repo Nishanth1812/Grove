@@ -77,13 +77,20 @@ func ReadBranch(r *repo.Repo, name string) (string, error) {
 		return "", err
 	}
 	path := branchPath(r, name)
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	// ENOTDIR: a shorter branch name is a file where this one needs a folder.
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && info.IsDir()) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("read branch %s: %w", name, err)
+	}
+	// Do not read another file's contents through a link.
+	if err := checkRefFolders(r, path); err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("branch %s is not a regular file", name)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -161,7 +168,7 @@ func ListBranches(r *repo.Repo) ([]string, error) {
 	root := r.Path("refs", "heads")
 	var names []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || !d.Type().IsRegular() {
 			return err
 		}
 		rel, err := filepath.Rel(root, path)
@@ -263,7 +270,7 @@ func writeRef(r *repo.Repo, path, id string) error {
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return fmt.Errorf("write ref: %w", err)
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := repo.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("write ref: %w", err)
 	}
 	return nil

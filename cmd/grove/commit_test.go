@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Nishanth1812/grove/internal/object"
 	"github.com/Nishanth1812/grove/internal/repo"
 	"github.com/Nishanth1812/grove/internal/testutil"
 )
@@ -354,5 +355,80 @@ func TestCommitRefusesListedObjectsThatAreNotIntactBlobs(t *testing.T) {
 	}
 	if got := string(env.ReadFile(".grove/refs/heads/main")); got != first+"\n" {
 		t.Fatalf("main moved to %q", got)
+	}
+}
+
+func TestCommitMessagesAndParentsMatchGit(t *testing.T) {
+	p := newPair(t)
+	for _, e := range []*testutil.Env{p.grove, p.git} {
+		for _, k := range []string{"AUTHOR", "COMMITTER"} {
+			e.SetEnv("GIT_"+k+"_DATE", "1000000000 +0000")
+			e.SetEnv("GIT_"+k+"_NAME", "Grove User")
+			e.SetEnv("GIT_"+k+"_EMAIL", "user@example.com")
+			e.SetEnv("GROVE_"+k+"_DATE", "1000000000 +0000")
+		}
+	}
+	tree := output(p.grove, "write-tree")
+	p.git.MustRunGit("write-tree")
+	for _, m := range [][]string{{"-m", "", "-m", "hi"}, {"-m", "a", "-m", ""}, {"-m", "a\n", "-m", "b"}, {"-m", "a  ", "-m", "b"}} {
+		args := append([]string{"commit-tree", tree}, m...)
+		if g, w := output(p.grove, args...), strings.TrimSpace(p.git.MustRunGit(args...).Stdout); g != w {
+			t.Errorf("commit-tree %q: %s, git %s", m, g, w)
+		}
+	}
+	p.write("f", "1")
+	p.add("f")
+	p.grove.MustRunGrove("commit", "-m", "\n\n  lead\ntrail   \n\n\n\nend", "-m", "")
+	p.git.MustRunGit("commit", "-q", "-m", "\n\n  lead\ntrail   \n\n\n\nend", "-m", "")
+	if g, w := output(p.grove, "rev-parse", "HEAD"), strings.TrimSpace(p.git.MustRunGit("rev-parse", "HEAD").Stdout); g != w {
+		t.Errorf("commit: %s, git %s", g, w)
+	}
+	// Duplicate parents are recorded once.
+	head := output(p.grove, "rev-parse", "HEAD")
+	args := []string{"commit-tree", tree, "-p", head, "-p", head, "-m", "d"}
+	if g, w := output(p.grove, args...), strings.TrimSpace(p.git.MustRunGit(args...).Stdout); g != w {
+		t.Errorf("duplicate parents: %s, git %s", g, w)
+	}
+}
+
+func TestLogFollowsEveryParentAsGit(t *testing.T) {
+	p := newPair(t)
+	tree := output(p.grove, "write-tree")
+	p.git.MustRunGit("write-tree")
+	commit := func(date string, args ...string) string {
+		for _, e := range []*testutil.Env{p.grove, p.git} {
+			e.SetEnv("GROVE_AUTHOR_DATE", date+" +0000")
+			e.SetEnv("GIT_AUTHOR_DATE", date+" +0000")
+			e.SetEnv("GIT_COMMITTER_DATE", date+" +0000")
+			e.SetEnv("GIT_AUTHOR_NAME", "Grove User")
+			e.SetEnv("GIT_AUTHOR_EMAIL", "user@example.com")
+			e.SetEnv("GIT_COMMITTER_NAME", "Grove User")
+			e.SetEnv("GIT_COMMITTER_EMAIL", "user@example.com")
+		}
+		args = append([]string{"commit-tree", tree}, args...)
+		id := output(p.grove, args...)
+		if got := strings.TrimSpace(p.git.MustRunGit(args...).Stdout); got != id {
+			t.Fatalf("commit ids differ: %s %s", id, got)
+		}
+		return id
+	}
+	c1 := commit("1000000000", "-m", "c1")
+	c2 := commit("1000000200", "-p", c1, "-m", "c2")
+	c3 := commit("1000000100", "-p", c1, "-m", "c3")
+	c4 := commit("1000000300", "-p", c3, "-p", c2, "-m", "merge")
+	g := p.grove.MustRunGrove("log", c4).Stdout
+	if w := p.git.MustRunGit("log", c4).Stdout; g != w {
+		t.Fatalf("grove:\n%s\ngit:\n%s", g, w)
+	}
+}
+
+func TestCommitTreeRefusesAMalformedTree(t *testing.T) {
+	e := initEnv(t)
+	id, err := object.Write(filepath.Join(e.Dir, ".grove", "objects"), object.TypeTree, []byte("not a tree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := e.RunGrove("commit-tree", id, "-m", "m"); res.ExitCode == 0 {
+		t.Fatalf("committed %s", res.Stdout)
 	}
 }

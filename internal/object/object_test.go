@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -239,5 +240,48 @@ func TestResolveErrors(t *testing.T) {
 				t.Fatalf("Resolve(%q) error = %v, want %v", tc.id, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestReadStopsAtTheStatedSize(t *testing.T) {
+	dir := t.TempDir()
+	id := strings.Repeat("ab", 20)
+	var buf bytes.Buffer
+	zw := zlib.NewWriter(&buf)
+	zw.Write([]byte("blob 1\x00"))
+	zeros := make([]byte, 1<<20)
+	for range 64 {
+		zw.Write(zeros)
+	}
+	zw.Close()
+	os.MkdirAll(filepath.Join(dir, id[:2]), 0o755)
+	os.WriteFile(filepath.Join(dir, id[:2], id[2:]), buf.Bytes(), 0o644)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := object.Read(dir, id); err == nil {
+		t.Fatal("expected an error")
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 4<<20 {
+		t.Fatalf("allocated %d MB for a 1 byte blob", n>>20)
+	}
+}
+
+func TestWriteChecksWhatIsAlreadyThere(t *testing.T) {
+	dir := t.TempDir()
+	id, _ := object.Hash(object.TypeBlob, []byte("z"))
+	path := filepath.Join(dir, id[:2], id[2:])
+	os.MkdirAll(path, 0o755)
+	if _, err := object.Write(dir, object.TypeBlob, []byte("z")); err == nil {
+		t.Error("a folder was accepted as the object")
+	}
+	os.Remove(path)
+	os.WriteFile(path, nil, 0o644)
+	if _, err := object.Write(dir, object.TypeBlob, []byte("z")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := object.Read(dir, id); err != nil {
+		t.Errorf("empty object was not repaired: %v", err)
 	}
 }

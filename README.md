@@ -1,16 +1,12 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="Grove logo" width="96" height="96">
+  <img src="assets/brand/banner.png" width="100%" alt="Grove: a version control system in Go, built on Git's object format.">
 </p>
 
-<h1 align="center">Grove</h1>
+# Grove
 
-<p align="center">
-  A version control system in Go, built on Git's object format.
-</p>
+A version control system in Go, built on Git's object format. &middot; [Brand guide](assets/brand/README.md)
 
-<p align="center">
-  <strong>Status:</strong> Active development &mdash; Phases 0&ndash;7 complete (repository init, blobs, trees, commits, branches, the staging area, and status).
-</p>
+**Status:** Active development &mdash; Phases 0&ndash;7 complete (repository init, blobs, trees, commits, branches, the staging area, and status).
 
 ---
 
@@ -54,13 +50,29 @@ Implemented commands so far:
 - `grove write-tree` — turn the staging list into tree objects
 - `grove ls-tree [-r] <tree-id>` — list entries in a tree object (recursively with `-r`)
 - `grove commit-tree <tree-id> [-p <parent-id>]... -m <message>` — create a commit object pointing to a tree
-- `grove log [<rev>]` — walk commit history newest-first, from `HEAD` by default
+- `grove log [<rev>]` — walk commit history newest-first through every parent, from `HEAD` by default
 - `grove commit -m <message>` — commit what is staged and move the current branch to the new commit
 - `grove branch [<name>]` — list branches, or create one at the current commit
 - `grove rev-parse <rev>` — turn `HEAD`, a branch name or a short ID into a full ID
 - `grove help [<command>]` — list commands or show usage for a command
 
-Only added files are committed. `.git` and `.grove` folders are never added, and links are skipped. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it.
+Only added files are committed. `.git` and `.grove` folders are never added, and links are skipped; a listed file that has since become a link keeps the version already staged. Grove does not expand wildcards itself, so `*.go` works only where your shell expands it.
+
+A path that begins with a dash goes after `--`, as in `grove add -- -notes`.
+
+Grove does not follow links inside `.grove`: a repository that holds one where a file or folder should be is refused.
+
+### Configuration
+
+`.grove/config` uses Git's config format. Set your name and email there:
+
+```
+[user]
+	name = Your Name
+	email = you@example.com
+```
+
+`GROVE_AUTHOR_NAME`, `GROVE_AUTHOR_EMAIL`, `GROVE_AUTHOR_DATE` and the matching `GROVE_COMMITTER_*` variables override it for one command. Dates are written `<unix-seconds> <+HHMM>`, for example `1700000000 +0530`.
 
 ### Ignoring files
 

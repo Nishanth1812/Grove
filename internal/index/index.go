@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/object"
+	"github.com/Nishanth1812/grove/internal/repo"
 )
 
 // FileName is the staging list's name inside .grove. It is not "index", which
@@ -152,7 +153,7 @@ func Write(file string, entries []Entry) error {
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return fmt.Errorf("write staging list: %w", err)
 	}
-	if err := os.Rename(tmp.Name(), file); err != nil {
+	if err := repo.Rename(tmp.Name(), file); err != nil {
 		return fmt.Errorf("write staging list: %w", err)
 	}
 	return nil

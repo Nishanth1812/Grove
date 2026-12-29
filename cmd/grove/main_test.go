@@ -211,3 +211,43 @@ func TestCLIBinary(t *testing.T) {
 		t.Fatalf("expected stderr to name unknown command, got %q", errRes.Stderr)
 	}
 }
+
+// initEnv is a new workspace with a Grove repository in it.
+func initEnv(t *testing.T) *testutil.Env {
+	e := testutil.New(t)
+	e.MustRunGrove("init")
+	return e
+}
+
+// output runs grove and returns what it printed, without the last newline.
+func output(e *testutil.Env, args ...string) string {
+	e.T.Helper()
+	return strings.TrimSpace(e.MustRunGrove(args...).Stdout)
+}
+
+func TestHelpAndDoubleDash(t *testing.T) {
+	e := initEnv(t)
+	for _, args := range [][]string{{"hash-object", "-w", "-h"}, {"ls-tree", "-r", "-h"}, {"cat-file", "-p", "-h"}} {
+		if got := output(e, args...); !strings.HasPrefix(got, "usage: grove "+args[0]) {
+			t.Errorf("%v printed %q", args, got)
+		}
+	}
+	e.WriteFile("-foo", []byte("f"))
+	e.MustRunGrove("add", "--", "-foo")
+	e.MustRunGrove("rm", "--cached", "--", "-foo")
+	for _, args := range [][]string{{"add", "-x"}, {"add", "--"}, {"add", ""}, {"rm", "--cached", "-x"}} {
+		if e.RunGrove(args...).ExitCode == 0 {
+			t.Errorf("%q succeeded", args)
+		}
+	}
+}
+
+func TestInitRefusesFlags(t *testing.T) {
+	e := testutil.New(t)
+	for _, flag := range []string{"--bare", "-q"} {
+		if res := e.RunGrove("init", flag); res.ExitCode == 0 {
+			t.Errorf("init %s succeeded", flag)
+		}
+	}
+	e.MustRunGrove("init", "./-dash")
+}

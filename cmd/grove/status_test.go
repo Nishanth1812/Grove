@@ -224,3 +224,26 @@ func TestStatusErrorsAndWarnings(t *testing.T) {
 	env.WriteFile(".grove/lock", nil)
 	env.MustRunGrove("status")
 }
+
+func TestStatusReadsIgnoreSetsAndSpacesAsGit(t *testing.T) {
+	p := newPair(t)
+	for _, name := range []string{"a", "b", "5", "x", "keep "} {
+		if runtime.GOOS == "windows" && strings.HasSuffix(name, " ") {
+			continue
+		}
+		p.write(name, "1")
+	}
+	for _, pattern := range []string{"[!a]", "[[:digit:]]", "[![:digit:]]", "keep\\ ", "a   "} {
+		p.grove.WriteFile(".groveignore", []byte(pattern+"\n"))
+		p.git.WriteFile(".gitignore", []byte(pattern+"\n"))
+		g := p.grove.MustRunGrove("status", "--short")
+		w := p.git.MustRunGit("status", "--porcelain").Stdout
+		strip := func(s string) string {
+			s = strings.ReplaceAll(s, "?? .groveignore\n", "")
+			return strings.ReplaceAll(s, "?? .gitignore\n", "")
+		}
+		if strip(g.Stdout) != strip(w) || g.Stderr != "" {
+			t.Errorf("%q: grove %q %q, git %q", pattern, g.Stdout, g.Stderr, w)
+		}
+	}
+}

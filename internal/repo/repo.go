@@ -126,7 +126,11 @@ func Open(startDir string) (*Repo, error) {
 	dir := absStart
 	for {
 		candidate := filepath.Join(dir, DirName)
-		if cInfo, err := os.Stat(candidate); err == nil && cInfo.IsDir() {
+		if cInfo, err := os.Lstat(candidate); err == nil {
+			// Walking past it would act on some outer project instead.
+			if !cInfo.IsDir() {
+				return nil, fmt.Errorf("invalid Grove repository: %s is not a folder", candidate)
+			}
 			r := &Repo{
 				WorkTree: dir,
 				GroveDir: candidate,
@@ -155,8 +159,24 @@ func (r *Repo) Config() (Config, error) {
 }
 
 func (r *Repo) validate() error {
-	if _, err := os.Stat(r.Path("HEAD")); err != nil {
+	if _, err := os.Lstat(r.Path("HEAD")); err != nil {
 		return fmt.Errorf("invalid Grove repository at %s: missing HEAD", r.GroveDir)
+	}
+	// A link here could read or write outside the repository.
+	for _, p := range []struct {
+		name string
+		dir  bool
+	}{{"HEAD", false}, {"config", false}, {"objects", true}, {"refs", true}, {"refs/heads", true}} {
+		info, err := os.Lstat(r.Path(filepath.FromSlash(p.name)))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("invalid Grove repository at %s: %w", r.GroveDir, err)
+		}
+		if (p.dir && !info.IsDir()) || (!p.dir && !info.Mode().IsRegular()) {
+			return fmt.Errorf("invalid Grove repository at %s: %s is a link or the wrong kind of file", r.GroveDir, p.name)
+		}
 	}
 
 	cfg, err := r.Config()
@@ -183,8 +203,13 @@ func parseConfig(data []byte) (Config, error) {
 			continue
 		}
 
-		if line[0] == '[' && line[len(line)-1] == ']' {
-			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+		if line[0] == '[' {
+			end := strings.LastIndexByte(line, ']')
+			after := strings.TrimSpace(line[end+1:])
+			if end < 0 || (after != "" && after[0] != '#' && after[0] != ';') {
+				return Config{}, fmt.Errorf("config line %d: bad section header", lineNum)
+			}
+			section = strings.ToLower(strings.TrimSpace(line[1:end]))
 			if section == "" {
 				return Config{}, fmt.Errorf("config line %d: empty section name", lineNum)
 			}
@@ -196,12 +221,19 @@ func parseConfig(data []byte) (Config, error) {
 		}
 
 		key, val, ok := strings.Cut(line, "=")
-		if !ok {
+		if !ok { // a key on its own means true
+			key, _, _ = strings.Cut(key, "#")
+			key, _, _ = strings.Cut(key, ";")
+			val = "true"
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		if !validKey(key) {
 			return Config{}, fmt.Errorf("config line %d: expected key = value", lineNum)
 		}
-
-		key = strings.ToLower(strings.TrimSpace(key))
-		val = strings.TrimSpace(val)
+		val, err := configValue(val)
+		if err != nil {
+			return Config{}, fmt.Errorf("config line %d: %w", lineNum, err)
+		}
 
 		switch section {
 		case "core":
@@ -228,4 +260,50 @@ func parseConfig(data []byte) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func validKey(key string) bool {
+	return key != "" && !strings.ContainsFunc(key, func(r rune) bool {
+		return !(r == '-' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	})
+}
+
+// configValue reads the text after "=" as Git does: # and ; start a comment,
+// double quotes keep spaces and comment characters, and a backslash escapes.
+func configValue(s string) (string, error) {
+	var out []byte
+	quoted := false
+	end := 0 // how much to keep: unquoted spaces at the end are dropped
+	s = strings.TrimSpace(s)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '"':
+			quoted = !quoted
+			end = len(out)
+			continue
+		case c == '\\':
+			i++
+			const from, to = `"\ntb`, "\"\\\n\t\b"
+			k := -1
+			if i < len(s) {
+				k = strings.IndexByte(from, s[i])
+			}
+			if k < 0 {
+				return "", errors.New("unsupported backslash escape")
+			}
+			c = to[k]
+		case !quoted && (c == '#' || c == ';'):
+			return string(out[:end]), nil
+		case !quoted && (c == ' ' || c == '\t'):
+			out = append(out, c)
+			continue
+		}
+		out = append(out, c)
+		end = len(out)
+	}
+	if quoted {
+		return "", errors.New("missing closing quote")
+	}
+	return string(out[:end]), nil
 }

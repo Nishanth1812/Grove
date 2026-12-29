@@ -21,7 +21,7 @@ func runLsFiles(c *cli, args []string) error {
 	}
 	for _, e := range entries {
 		// The 0 is Git's stage column, used only during merge conflicts.
-		fmt.Fprintf(c.stdout, "%s %s 0\t%s\n", e.Mode, e.ID, e.Path)
+		fmt.Fprintf(c.stdout, "%s %s 0\t%s\n", e.Mode, e.ID, quotePath(e.Path, false))
 	}
 	return nil
 }

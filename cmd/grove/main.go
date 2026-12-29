@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type cli struct {
@@ -65,6 +68,17 @@ func (c *cli) resolvePath(p string) string {
 	if filepath.IsAbs(p) {
 		return p
 	}
+	// On Windows \x is on the current drive, and D:x is on drive D. Joining
+	// either to the current folder would name some other file.
+	if vol := filepath.VolumeName(p); vol != "" {
+		if rest := p[len(vol):]; strings.EqualFold(vol, filepath.VolumeName(c.cwd)) {
+			p = rest
+		} else if abs, err := filepath.Abs(p); err == nil {
+			return abs
+		}
+	} else if p != "" && os.IsPathSeparator(p[0]) {
+		return filepath.VolumeName(c.cwd) + p
+	}
 	return filepath.Join(c.cwd, p)
 }
 
@@ -100,6 +114,10 @@ func (c *cli) run(args []string) int {
 			err = fmt.Errorf("command %q is not implemented yet", name)
 		default:
 			err = cmd.run(c, rest)
+			if errors.Is(err, flag.ErrHelp) {
+				printCommandHelp(c.stdout, cmd)
+				err = nil
+			}
 		}
 	}
 

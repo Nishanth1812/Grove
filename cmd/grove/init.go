@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/Nishanth1812/grove/internal/repo"
 )
 
 func runInit(c *cli, args []string) error {
-	if len(args) > 1 {
+	// A flag such as --bare would otherwise become a folder of that name.
+	if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
 		return fmt.Errorf("usage: grove init [<directory>]")
 	}
 

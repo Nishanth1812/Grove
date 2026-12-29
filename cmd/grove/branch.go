@@ -50,6 +50,9 @@ func listBranches(c *cli, r *repo.Repo) error {
 	if err != nil {
 		return err
 	}
+	if head.Branch == "" {
+		fmt.Fprintf(c.stdout, "* (HEAD detached at %s)\n", head.ID[:7])
+	}
 	for _, name := range names {
 		marker := "  "
 		if name == head.Branch {

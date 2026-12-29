@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/repo"
@@ -512,7 +513,7 @@ func TestStageRefusesALink(t *testing.T) {
 		t.Skipf("symlinks not permitted: %v", err)
 	}
 	// As if the file turned into a link after the folder was listed.
-	if got, err := stage(r, nil, "swapped", []string{"swapped"}, true); err == nil {
+	if got, err := stage(r, nil, []target{{"swapped", true}}, []string{"swapped"}); err == nil {
 		t.Fatalf("staged %+v", got)
 	}
 }
@@ -637,5 +638,158 @@ func TestAddByNameAfterAnIgnoredListedPathChangedLetterCase(t *testing.T) {
 		if got := staged(env); got != want {
 			t.Errorf("add %s listed %q, want %q", path, got, want)
 		}
+	}
+}
+
+func TestAddHandlesAFileAndFolderSwapThatChangesCase(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("needs a file system that ignores case")
+	}
+	for _, tc := range []struct{ name, first, second, arg, want string }{
+		{"file to folder", "foo", "Foo/bar.txt", "Foo/bar.txt", "Foo/bar.txt"},
+		{"file to folder, folder arg", "foo", "Foo/bar.txt", "Foo", "Foo/bar.txt"},
+		{"folder to file", "foo/bar.txt", "Foo", "Foo", "Foo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPair(t)
+			p.write(tc.first, "1")
+			p.add(tc.first)
+			p.remove(strings.Split(tc.first, "/")[0])
+			p.write(tc.second, "2")
+			p.grove.MustRunGrove("add", tc.arg)
+			if got := strings.Join(stagedPaths(output(p.grove, "ls-files", "--stage")), " "); got != tc.want {
+				t.Fatalf("staged %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAddAllKeepsBothListedCaseSpellings(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("needs a file system that ignores case")
+	}
+	e := initEnv(t)
+	e.WriteFile("A.txt", []byte("x"))
+	id := output(e, "hash-object", "-w", "A.txt")
+	e.WriteFile(".grove/grove-index", []byte("grove-index 1\n100644 "+id+" 1 0 \"A.txt\"\n100644 "+id+" 1 0 \"a.txt\"\n"))
+	e.MustRunGrove("add", ".")
+	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "A.txt a.txt" {
+		t.Fatalf("staged %q", got)
+	}
+	// Once the file is really gone, both go.
+	os.Remove(filepath.Join(e.Dir, "A.txt"))
+	e.MustRunGrove("add", ".")
+	if got := output(e, "ls-files", "--stage"); got != "" {
+		t.Fatalf("staged %q", got)
+	}
+}
+
+func TestAddAllKeepsAListedFileThatBecameALink(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("a.txt", []byte("a"))
+	e.WriteFile("t.txt", []byte("t"))
+	e.MustRunGrove("add", ".")
+	os.Remove(filepath.Join(e.Dir, "a.txt"))
+	if err := os.Symlink("t.txt", filepath.Join(e.Dir, "a.txt")); err != nil {
+		t.Skip(err)
+	}
+	e.MustRunGrove("add", ".")
+	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "a.txt t.txt" {
+		t.Fatalf("staged %q", got)
+	}
+}
+
+func TestFailedAddStoresNothing(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("good", []byte("g"))
+	if res := e.RunGrove("add", "good", "missing"); res.ExitCode == 0 {
+		t.Fatal("expected failure")
+	}
+	if res := e.RunGrove("commit", "-m", "x"); res.ExitCode == 0 {
+		t.Fatal("expected failure")
+	}
+	files, _ := filepath.Glob(filepath.Join(e.Dir, ".grove", "objects", "*", "*"))
+	if len(files) != 0 {
+		t.Fatalf("objects left: %v", files)
+	}
+}
+
+func TestAddWithManyArgumentsMatchesGit(t *testing.T) {
+	p := newPair(t)
+	p.write("d/x", "x")
+	p.write("d/y", "y")
+	p.write("f", "f")
+	p.add("d", "d/x", "f", "f", ".")
+	p.sameList()
+	p.remove("d")
+	p.write("d", "now a file")
+	p.remove("f")
+	p.write("f/g", "now a folder")
+	p.add("f/g", "d")
+	p.sameList()
+}
+
+func TestAddDoesNotTrustATimeNewerThanItsStart(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("f", []byte("x"))
+	later := time.Now().Add(time.Hour)
+	os.Chtimes(filepath.Join(e.Dir, "f"), later, later)
+	e.MustRunGrove("add", "f")
+	fields := strings.Fields(strings.Split(string(e.ReadFile(".grove/grove-index")), "\n")[1])
+	if fields[3] != "0" {
+		t.Fatalf("recorded time %s for a file newer than the add", fields[3])
+	}
+}
+
+func TestAddAllListsEachCaseSpellingOnce(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("A.txt", []byte("upper"))
+	e.WriteFile("a.txt", []byte("lower"))
+	if string(e.ReadFile("A.txt")) != "upper" {
+		t.Skip("needs a file system that tells letter case apart")
+	}
+	e.MustRunGrove("add", ".")
+	if err := os.Remove(filepath.Join(e.Dir, "A.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a.txt", filepath.Join(e.Dir, "A.txt")); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	e.MustRunGrove("add", ".")
+	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "A.txt a.txt" {
+		t.Fatalf("staged %q", got)
+	}
+}
+
+func TestAddRefusesARootedPathOutsideTheProject(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows paths")
+	}
+	e := initEnv(t)
+	e.WriteFile("Windows/x", []byte("x"))
+	if res := e.RunGrove("add", `\Windows\x`); res.ExitCode == 0 {
+		t.Fatalf("staged %s", output(e, "ls-files", "--stage"))
+	}
+	// A drive-relative path on this drive still means the current folder.
+	e.MustRunGrove("add", filepath.VolumeName(e.Dir)+"Windows/x")
+}
+
+func TestAddAllSkipsAnUnsafeName(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("ok", []byte("ok"))
+	e.WriteFile("git~1", []byte("x"))
+	res := e.MustRunGrove("add", ".")
+	if !strings.Contains(res.Stderr, "git~1") {
+		t.Errorf("no warning: %q", res.Stderr)
+	}
+}
+
+func TestAddAllIgnoresALeftoverInitFolder(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile(".grove-init-123/config", []byte("x"))
+	e.WriteFile("a", []byte("a"))
+	e.MustRunGrove("add", ".")
+	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "a" {
+		t.Fatalf("staged %q", got)
 	}
 }

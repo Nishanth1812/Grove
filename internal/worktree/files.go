@@ -234,12 +234,20 @@ func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored b
 	for _, de := range entries {
 		name := de.Name()
 		// Repository metadata is never tracked, whatever its letter case.
-		if strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git") {
+		if strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git") ||
+			(de.IsDir() && strings.HasPrefix(name, ".grove-init-")) {
 			continue
 		}
 		rel := name
 		if dir != "" {
 			rel = dir + "/" + name
+		}
+		// A name Grove cannot store would stop add after it had stored the rest.
+		if object.ValidateEntryName(name) != nil {
+			if !inIgnored && !ig.match(name, de.IsDir()) {
+				fmt.Fprintf(warn, "warning: skipping unsafe name %q\n", rel)
+			}
+			continue
 		}
 		ignored := inIgnored || ig.match(name, de.IsDir())
 

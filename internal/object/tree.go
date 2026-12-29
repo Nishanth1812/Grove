@@ -70,6 +70,14 @@ func ValidateEntryName(name string) error {
 		return fmt.Errorf("%w: %q", ErrUnsafeName, name)
 	}
 
+	// Also see through the forms macOS and NTFS treat as .git or .grove: marks
+	// that HFS+ ignores, and ":stream" after a name.
+	meta, _, _ := strings.Cut(strings.Map(dropIgnorable, name), ":")
+	meta = strings.ToLower(strings.TrimRight(meta, ". "))
+	if meta == ".grove" || meta == ".git" {
+		return fmt.Errorf("%w: %q", ErrUnsafeName, name)
+	}
+
 	lower := strings.ToLower(trimmed)
 	if lower == ".grove" || lower == ".git" || isShortAlias(lower, "grove") || isShortAlias(lower, "git") {
 		return fmt.Errorf("%w: %q", ErrUnsafeName, name)
@@ -79,6 +87,15 @@ func ValidateEntryName(name string) error {
 		return fmt.Errorf("%w: %q", ErrUnsafeName, name)
 	}
 	return nil
+}
+
+// dropIgnorable removes the code points HFS+ skips when comparing names.
+func dropIgnorable(r rune) rune {
+	switch {
+	case r >= 0x200c && r <= 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x206a && r <= 0x206f, r == 0xfeff:
+		return -1
+	}
+	return r
 }
 
 func isShortAlias(lower, prefix string) bool {
@@ -100,7 +117,7 @@ func isShortAlias(lower, prefix string) bool {
 
 func isWindowsReserved(lower string) bool {
 	stem, _, _ := strings.Cut(lower, ".")
-	switch stem {
+	switch strings.TrimRight(stem, " ") {
 	case "con", "prn", "aux", "nul",
 		"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
 		"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9":

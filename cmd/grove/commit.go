@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/index"
-	"github.com/Nishanth1812/grove/internal/object"
 	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
 )
@@ -22,8 +21,8 @@ func runCommit(c *cli, args []string) error {
 		}
 		messages = append(messages, args[i+1])
 	}
-	message := strings.Join(messages, "\n\n")
-	if strings.TrimSpace(message) == "" {
+	message := cleanMessage(strings.Join(messages, "\n\n"))
+	if message == "" {
 		return errors.New(usage)
 	}
 
@@ -45,21 +44,16 @@ func runCommit(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
+	if head.ID == "" && len(entries) == 0 {
+		return errNothingToCommit
+	}
 	tree, err := index.WriteTree(r.Path("objects"), entries)
 	if err != nil {
 		return err
 	}
 
 	var parents []string
-	if head.ID == "" {
-		empty, err := object.Hash(object.TypeTree, nil)
-		if err != nil {
-			return err
-		}
-		if tree == empty {
-			return errNothingToCommit
-		}
-	} else {
+	if head.ID != "" {
 		parent, err := readCommit(r, head.ID)
 		if err != nil {
 			return err
@@ -80,4 +74,24 @@ func runCommit(c *cli, args []string) error {
 
 	fmt.Fprintln(c.stdout, id)
 	return nil
+}
+
+// cleanMessage tidies a message as git commit does: no trailing space on a line,
+// no blank lines at either end, and one blank line between paragraphs.
+func cleanMessage(message string) string {
+	var out []string
+	blank := false
+	for _, line := range strings.Split(message, "\n") {
+		line = strings.TrimRight(line, " \t\r\v\f")
+		if line == "" {
+			blank = len(out) > 0
+			continue
+		}
+		if blank {
+			out = append(out, "")
+			blank = false
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }
