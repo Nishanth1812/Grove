@@ -42,6 +42,11 @@ func runCheckout(c *cli, args []string) error {
 	if s.merging {
 		return fmt.Errorf("you are merging %s; finish with grove commit, or undo it with grove merge --abort", s.merge.Name)
 	}
+	finish, err := c.startRecord(r, "checkout", args)
+	if err != nil {
+		return err
+	}
+	defer finish()
 	if pending != "" {
 		if create {
 			return fmt.Errorf("a switch to %s is unfinished; %s", pending[:7], howToFinish(head))
@@ -184,7 +189,7 @@ func switchFiles(c *cli, r *repo.Repo, fromID, toID string) error {
 	if err := refs.BeginSwitch(r, toID); err != nil {
 		return err
 	}
-	return apply(r, s, to, staged)
+	return apply(c, r, s, to, staged)
 }
 
 // resume finishes a switch that was cut short, or undoes it if name is where
@@ -225,7 +230,7 @@ func resume(c *cli, r *repo.Repo, head refs.Head, pending, name string) error {
 	if err := s.Check(r.WorkTree, r.Path("objects"), slices.Concat(here, there), foldCase); err != nil {
 		return err
 	}
-	if err := apply(r, s, to, staged); err != nil {
+	if err := apply(c, r, s, to, staged); err != nil {
 		return err
 	}
 	return arrive(c, r, target)
@@ -250,7 +255,11 @@ func clean(c *cli, r *repo.Repo, doing string, committed, staged []index.Entry) 
 
 // apply writes the files and then the staging list that describes them. old is
 // the list as it was.
-func apply(r *repo.Repo, s worktree.Switch, to, old []index.Entry) error {
+func apply(c *cli, r *repo.Repo, s worktree.Switch, to, old []index.Entry) error {
+	// Noted first: afterwards what the files held is gone.
+	if err := c.noteFiles(r, s); err != nil {
+		return err
+	}
 	written, err := s.Apply(r.WorkTree, r.Path("objects"), r.Path("checkout-tmp"))
 	if err != nil {
 		return err

@@ -121,19 +121,6 @@ func TestUnknownCommand(t *testing.T) {
 	}
 }
 
-func TestPlaceholderCommand(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "undo")
-	if code == 0 {
-		t.Fatal("expected non-zero exit code for unimplemented command")
-	}
-	if stdout != "" {
-		t.Fatalf("expected empty stdout, got %q", stdout)
-	}
-	if !strings.Contains(stderr, "not implemented yet") {
-		t.Fatalf("expected not-implemented error, got %q", stderr)
-	}
-}
-
 func TestInitCommand(t *testing.T) {
 	t.Run("current directory and second run fails", func(t *testing.T) {
 		dir := t.TempDir()

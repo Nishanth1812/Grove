@@ -71,11 +71,21 @@ func readState(r *repo.Repo) (s state, err error) {
 	if s.pending, err = refs.PendingSwitch(r); err != nil {
 		return s, err
 	}
+	if verb, _, ok := refs.Replay(s.pending); ok {
+		return s, fmt.Errorf("%s was cut short; run grove %s to finish it", aReplay(verb), verb)
+	}
 	if s.pending == s.head.ID {
 		s.pending = ""
 		return s, refs.EndSwitch(r)
 	}
 	return s, nil
+}
+
+func aReplay(verb string) string {
+	if verb == "undo" {
+		return "an undo"
+	}
+	return "a redo"
 }
 
 func howToFinish(head refs.Head) string {

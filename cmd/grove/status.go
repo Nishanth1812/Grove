@@ -70,7 +70,10 @@ func runStatus(c *cli, args []string) error {
 	if short {
 		out = c.stderr
 	}
+	verb, _, replaying := refs.Replay(pending)
 	switch {
+	case replaying:
+		fmt.Fprintf(out, "%s is unfinished: run grove %s to finish it.\n", capital(aReplay(verb)), verb)
 	case pending != "" && pending != head.ID && merging:
 		fmt.Fprintf(out, "A merge was cut short: run grove merge %s to finish it, or grove merge --abort.\n", m.Name)
 	case pending != "" && pending != head.ID:
@@ -87,6 +90,10 @@ func runStatus(c *cli, args []string) error {
 		printStatus(c, head, st, conflicts)
 	}
 	return nil
+}
+
+func capital(s string) string {
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // withConflicts shows each path in conflict under its code, as Git does.

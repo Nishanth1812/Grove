@@ -6,7 +6,7 @@
 
 Grove is a small version control system written in Go. It keeps the history of a folder on your own computer, much as Git does, and stores it in Git's object format.
 
-> **This is an early release.** The core works and is tested on Windows, Linux and macOS, but there is no undo yet. Don't let Grove hold the only copy of work you can't afford to lose.
+> **This is an early release.** The core works and is tested on Windows, Linux and macOS, but Grove is young. Don't let it hold the only copy of work you can't afford to lose.
 
 Your history lives in a `.grove/` folder. Blobs, trees, commits and refs are laid out exactly as Git lays them out, and the tests check that against real Git. I'm building Grove to learn: first Git's core, then safer everyday behaviour on top of it.
 
@@ -16,7 +16,7 @@ Your history lives in a `.grove/` folder. Blobs, trees, commits and refs are lai
 
 ### Download a program
 
-Get the file for your system from the [releases page](https://github.com/Nishanth1812/Grove/releases). `<version>` is the release, such as `v0.1.1`.
+Get the file for your system from the [releases page](https://github.com/Nishanth1812/Grove/releases). `<version>` is the release, such as `v0.2.0`.
 
 | System | File |
 |---|---|
@@ -90,12 +90,13 @@ grove commit -m "Try an idea"
 grove checkout main
 grove merge idea                # bring the idea back
 grove log
+grove undo                      # changed your mind? take the merge back
 ```
 
 ## What Grove can't do yet
 
 - **Work with other computers.** There is no clone, push, pull or fetch.
-- **Undo.** There is no `reset`, `revert` or `restore`, so you can't discard a change or take back a commit.
+- **Discard edits or old commits.** `grove undo` steps back through recent commands, but there is no `reset`, `revert` or `restore`.
 - **Delete or rename a branch.** There are no tags or stash either.
 - **Open a Git repository.** Grove reads and writes `.grove/`, never `.git/`.
 - **Follow renames.** A moved file shows up as one deleted file and one new file, in `status`, `diff` and `merge`.

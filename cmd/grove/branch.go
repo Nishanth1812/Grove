@@ -26,6 +26,11 @@ func runBranch(c *cli, args []string) error {
 		return err
 	}
 	defer unlock()
+	finish, err := c.startRecord(r, "branch", args)
+	if err != nil {
+		return err
+	}
+	defer finish()
 
 	head, err := refs.ReadHead(r)
 	if err != nil {

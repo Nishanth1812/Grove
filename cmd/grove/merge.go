@@ -68,6 +68,16 @@ func runMerge(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
+	finish, err := c.startRecord(r, "merge", args)
+	switch {
+	case err == nil:
+		defer finish()
+	case args[0] == "--abort":
+		// The way out of a merge must not depend on being able to record it.
+		fmt.Fprintf(c.stderr, "warning: this cannot be undone: %v\n", err)
+	default:
+		return err
+	}
 	switch {
 	case args[0] == "--abort":
 		if !s.merging {
@@ -182,7 +192,7 @@ func planMerge(r *repo.Repo, m refs.Merge, found []string) (ours []index.Entry, 
 // finishMerge writes the result of a merge that has been recorded, and moves
 // HEAD if nothing is left for the user to do.
 func finishMerge(c *cli, r *repo.Repo, head refs.Head, m refs.Merge, found []string, s worktree.Switch, res merge.Result, staged []index.Entry) error {
-	if err := apply(r, s, res.Staged, staged); err != nil {
+	if err := apply(c, r, s, res.Staged, staged); err != nil {
 		return err
 	}
 	if found[0] == m.Ours { // nothing of ours to combine: just move forward
@@ -371,7 +381,7 @@ func abortMerge(c *cli, r *repo.Repo, m refs.Merge) error {
 	if err := refs.BeginSwitch(r, m.Theirs); err != nil {
 		return err
 	}
-	if err := apply(r, s, ours, staged); err != nil {
+	if err := apply(c, r, s, ours, staged); err != nil {
 		return err
 	}
 	// The merge record goes first, so that it is never there without its files.

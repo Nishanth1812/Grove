@@ -7,6 +7,7 @@ The [README](README.md) covers installing Grove and a first run. This page has t
 - [Comparing versions](#comparing-versions)
 - [Switching branches](#switching-branches)
 - [Merging](#merging)
+- [Undo and redo](#undo-and-redo)
 - [Configuration](#configuration)
 - [Safety and recovery](#safety-and-recovery)
 - [Scripts and agents](#scripts-and-agents)
@@ -29,6 +30,8 @@ Run Grove from anywhere inside your project. `grove help` lists the commands, an
 | `grove branch [<name>]` | List branches, or create one. |
 | `grove checkout (<branch> \| <commit> \| -b <new-branch>)` | Switch branches. |
 | `grove merge (<branch> \| <commit> \| --abort)` | Bring another branch into this one, or give up on a merge. |
+| `grove undo [--list]` | Reverse the last change, or list what can be reversed. |
+| `grove redo` | Reapply what you just undid. |
 | `grove version` | Show which version you have. |
 
 | Looking inside | What it does |
@@ -113,6 +116,26 @@ If a merge is cut short while writing files, run it again to finish, or abort to
 
 When two branches have merged into each other, there can be several equally good starting points. Grove merges those first, as Git does. Unlike Git, it doesn't detect renames: a file renamed on one side and edited on the other is a conflict, and the edit stays under the old name.
 
+## Undo and redo
+
+`grove undo` reverses the last command that changed something. Run it again to go back further, and use `grove redo` to come forward. It covers `add`, `rm --cached`, `commit`, `branch`, `checkout`, `merge` and `merge --abort`. That includes anything you had typed into a conflict before aborting the merge, unless the merge itself had been cut short: then `merge --abort` prints the ID of each file it replaces.
+
+`grove undo --list` shows the commands, newest first:
+
+```
+2026-12-29 14:02:11  merge idea
+2026-12-29 14:01:40  commit -m "Try an idea" (undone)
+```
+
+- **It changes only what that command changed.** Your other edits and your untracked files stay where they are.
+- **It never overwrites later work.** If anything it would change has been changed since, it touches nothing and tells you what is in the way.
+- **A new change ends redo.** Once you do something else, what you undid can't be redone.
+- **An interrupted undo can be finished.** Run `grove undo` again. If you have edited one of its files meanwhile, it asks you to move that file aside first.
+- **What you undo can be found again.** Undoing a commit or merge prints the commit the branch was at, and `grove checkout <commit ID>` goes back to it.
+- `init`, `hash-object -w`, `write-tree` and `commit-tree` aren't recorded, and neither is anything done before you upgraded to a version with undo.
+
+Grove keeps what a command overwrote inside `.grove/`. Nothing removes old records yet, so the folder only grows.
+
 ## Configuration
 
 `.grove/config` uses Git's config format. Put your name and email there:
@@ -137,6 +160,7 @@ Write dates as `<unix-seconds> <+HHMM>`, for example `1700000000 +0530`.
 - Grove writes a file under a temporary name and then renames it into place, so a command that crashes doesn't leave a half-written file.
 - Commands that change files, branches or the staging list first take `.grove/lock`. If a command was killed and left the lock behind, make sure no other Grove command is running, then delete it.
 - Grove doesn't follow links inside `.grove`. It refuses a repository that has one where a file or folder should be.
+- What `grove undo` works from is in `.grove/undo/`.
 - The staging list is `.grove/grove-index`. Repositories made by earlier versions don't have one, so Grove builds it from the current commit.
 
 ## Scripts and agents
@@ -166,17 +190,16 @@ To handle a merge:
 Before you act on someone's files:
 
 - Run `grove status --short` first, and look at it before `grove add .`.
-- Nothing in Grove can undo a commit, so commit only what you mean to keep.
+- `grove undo` takes back your own last change. Check `grove undo --list` first, so you don't undo someone else's.
 - Don't edit anything inside `.grove/` other than `config`. Don't delete `.grove/lock` while another command may be running.
 
 ## Roadmap
 
-Done: repositories, objects, trees, commits and history, branches, the staging area, status, switching, diff and merge.
+Done: repositories, objects, trees, commits and history, branches, the staging area, status, switching, diff, merge, and undo.
 
 Planned:
 
 - **Packing** (`gc`, optional).
-- **Undo everything:** `grove undo` and `grove redo` for every command that changes something, including `merge --abort`.
 - **Friendlier daily work:** `merge --preview`, warnings about likely secrets and very large files, and `--json` output.
 - **JSON-aware merge:** merging `.json` files key by key while keeping their formatting. This will differ from Git on purpose.
 
