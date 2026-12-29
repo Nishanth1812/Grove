@@ -194,6 +194,12 @@ func Write(objectsDir string, objType Type, data []byte) (string, error) {
 		_ = tmp.Close()
 		return "", fmt.Errorf("finish compression: %w", err)
 	}
+	// Flushed before anything can name it, so a power cut cannot leave a ref that
+	// points at an empty object.
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("flush object %s: %w", id, err)
+	}
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("close temp object: %w", err)
 	}
