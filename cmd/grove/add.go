@@ -101,19 +101,30 @@ func runAdd(c *cli, args []string) error {
 	if err := index.Write(r.Path(index.FileName), entries); err != nil {
 		return err
 	}
-	return resolve(r, func(path string) bool {
-		return slices.ContainsFunc(targets, func(t target) bool { return under(path, t.rel) })
+	return resolve(r, func(path string, fold func(string) string) bool {
+		// A link or special file in its place was left as it was staged, so
+		// nothing has been settled.
+		_, info, err := worktree.Locate(r.WorkTree, filepath.Join(r.WorkTree, filepath.FromSlash(path)))
+		if err != nil || (info != nil && !info.Mode().IsRegular() && !info.IsDir()) {
+			return false
+		}
+		return slices.ContainsFunc(targets, func(t target) bool { return under(fold(path), fold(t.rel)) })
 	})
 }
 
 // resolve takes the paths that done picks off the list of conflicts, once the
-// staging list holds what the user settled on.
-func resolve(r *repo.Repo, done func(path string) bool) error {
+// staging list holds what the user settled on. done is given each path, and a
+// function that levels letter case if the disk ignores it.
+func resolve(r *repo.Repo, done func(path string, fold func(string) string) bool) error {
 	conflicts, err := refs.ReadConflicts(r)
 	if err != nil || len(conflicts) == 0 {
 		return err
 	}
-	return refs.WriteConflicts(r, slices.DeleteFunc(conflicts, func(k merge.Conflict) bool { return done(k.Path) }))
+	fold := func(s string) string { return s }
+	if worktree.FoldsCase(r.GroveDir) {
+		fold = strings.ToLower
+	}
+	return refs.WriteConflicts(r, slices.DeleteFunc(conflicts, func(k merge.Conflict) bool { return done(k.Path, fold) }))
 }
 
 // pathArgs returns the paths in args. Before "--" none may look like a flag.

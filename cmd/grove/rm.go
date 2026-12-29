@@ -70,5 +70,12 @@ func runRm(c *cli, args []string) error {
 	if err := index.Write(r.Path(index.FileName), entries); err != nil {
 		return err
 	}
-	return resolve(r, func(path string) bool { return remove[path] })
+	return resolve(r, func(path string, fold func(string) string) bool {
+		for removed := range remove {
+			if fold(removed) == fold(path) {
+				return true
+			}
+		}
+		return false
+	})
 }
