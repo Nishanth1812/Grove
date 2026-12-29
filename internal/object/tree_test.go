@@ -89,6 +89,8 @@ func TestDecodeTreeRejectsUnsafeNames(t *testing.T) {
 		"CON",
 		"COM1",
 		"LPT9.log",
+		"COM¹",
+		"lpt³.txt",
 		"...",
 	}
 
