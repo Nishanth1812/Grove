@@ -378,8 +378,8 @@ func TestCommitMessagesAndParentsMatchGit(t *testing.T) {
 	}
 	p.write("f", "1")
 	p.add("f")
-	p.grove.MustRunGrove("commit", "-m", "\n\n  lead\ntrail   \n\n\n\nend", "-m", "")
-	p.git.MustRunGit("commit", "-q", "-m", "\n\n  lead\ntrail   \n\n\n\nend", "-m", "")
+	p.grove.MustRunGrove("commit", "-m", "\n\n  lead\ntrail   \n\n\n\nend\v\n\f\nlast\f", "-m", "")
+	p.git.MustRunGit("commit", "-q", "-m", "\n\n  lead\ntrail   \n\n\n\nend\v\n\f\nlast\f", "-m", "")
 	if g, w := output(p.grove, "rev-parse", "HEAD"), strings.TrimSpace(p.git.MustRunGit("rev-parse", "HEAD").Stdout); g != w {
 		t.Errorf("commit: %s, git %s", g, w)
 	}

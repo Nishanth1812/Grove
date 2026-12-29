@@ -82,7 +82,7 @@ func cleanMessage(message string) string {
 	var out []string
 	blank := false
 	for _, line := range strings.Split(message, "\n") {
-		line = strings.TrimRight(line, " \t\r\v\f")
+		line = strings.TrimRight(line, " \t\r")
 		if line == "" {
 			blank = len(out) > 0
 			continue
