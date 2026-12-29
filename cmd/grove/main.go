@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Nishanth1812/grove/internal/oplog"
 )
 
 type cli struct {
@@ -15,6 +17,8 @@ type cli struct {
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
+
+	record *oplog.Record // of the command now changing the repository, or nil
 }
 
 type command struct {
@@ -43,8 +47,8 @@ var commands = []command{
 	{name: "diff", usage: "grove diff [--staged | <commit> <commit>]", summary: "Show line-by-line changes", run: runDiff},
 	{name: "merge-base", usage: "grove merge-base <commit> <commit>", summary: "Find the common ancestor of two commits", run: runMergeBase},
 	{name: "merge", usage: "grove merge (<branch> | <commit> | --abort)", summary: "Join two development histories", run: runMerge},
-	{name: "undo", summary: "Reverse the last repository change (not built yet)"},
-	{name: "redo", summary: "Reapply the last undone change (not built yet)"},
+	{name: "undo", usage: "grove undo [--list]", summary: "Reverse the last change", run: runUndo},
+	{name: "redo", usage: "grove redo", summary: "Reapply the last undone change", run: runRedo},
 	{name: "version", usage: "grove version", summary: "Show which version this is", run: runVersion},
 	{name: "help", usage: "grove help [<command>]", summary: "Show available commands"},
 }
@@ -114,8 +118,6 @@ func (c *cli) run(args []string) int {
 			}
 		case name == "help":
 			err = c.runHelp(rest)
-		case cmd.run == nil:
-			err = fmt.Errorf("command %q is not implemented yet", name)
 		default:
 			err = cmd.run(c, rest)
 			if errors.Is(err, flag.ErrHelp) {

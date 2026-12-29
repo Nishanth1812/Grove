@@ -35,6 +35,11 @@ func runCommit(c *cli, args []string) error {
 		return err
 	}
 	defer unlock()
+	finish, err := c.startRecord(r, "commit", args)
+	if err != nil {
+		return err
+	}
+	defer finish()
 
 	s, err := readState(r)
 	if err != nil {

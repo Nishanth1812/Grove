@@ -36,6 +36,11 @@ func runRm(c *cli, args []string) error {
 		return err
 	}
 	defer unlock()
+	finish, err := c.startRecord(r, "rm", args)
+	if err != nil {
+		return err
+	}
+	defer finish()
 
 	entries, err := loadIndex(r)
 	if err != nil {
