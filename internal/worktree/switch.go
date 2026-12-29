@@ -26,6 +26,10 @@ import (
 type Switch struct {
 	Write  []index.Entry // new or different in the target, in path order
 	Delete []index.Entry // only in the current commit, in path order
+
+	// Keep, if set, is given a file that holds something of the user's own and
+	// is about to be written over or deleted. Without it Check refuses.
+	Keep func(path string, data []byte) error
 }
 
 // PlanSwitch compares two lists of a commit's files. foldCase says that the
@@ -183,7 +187,16 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 				return err
 			}
 			if !ok {
-				return fmt.Errorf("%s has changes or is untracked, and would be overwritten", name)
+				if s.Keep == nil {
+					return fmt.Errorf("%s has changes or is untracked, and would be overwritten", name)
+				}
+				data, err := os.ReadFile(full)
+				if err != nil {
+					return err
+				}
+				if err := s.Keep(name, data); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

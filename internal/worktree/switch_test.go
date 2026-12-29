@@ -479,3 +479,38 @@ func TestApplyThatFailsLeavesAReadOnlyFileReadOnly(t *testing.T) {
 		t.Errorf("mode is %v, want read-only", info.Mode())
 	}
 }
+
+// With Keep set, what would be lost is handed over instead of refused.
+func TestCheckHandsOverWhatItWouldOverwrite(t *testing.T) {
+	top, objects := t.TempDir(), t.TempDir()
+	writeData(t, filepath.Join(top, "written"), "mine 1")
+	writeData(t, filepath.Join(top, "deleted"), "mine 2")
+	writeData(t, filepath.Join(top, "clean"), "old")
+	writeData(t, filepath.Join(top, "way"), "mine 3")
+	old := stored(t, objects, "clean", "old")
+	s := worktree.Switch{
+		Write:  []index.Entry{stored(t, objects, "written", "new"), stored(t, objects, "clean", "new")},
+		Delete: []index.Entry{stored(t, objects, "deleted", "old")},
+	}
+	kept := map[string]string{}
+	s.Keep = func(path string, data []byte) error {
+		kept[path] = string(data)
+		return nil
+	}
+	if err := s.Check(top, objects, []index.Entry{old}, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"written": "mine 1", "deleted": "mine 2"}; !maps.Equal(kept, want) {
+		t.Errorf("kept %q, want %q", kept, want)
+	}
+
+	s.Keep = func(string, []byte) error { return errors.New("disk full") }
+	if err := s.Check(top, objects, []index.Entry{old}, false); err == nil {
+		t.Error("a file that could not be kept must stop the switch")
+	}
+	// Something in the way that the switch does not touch is still refused.
+	s = worktree.Switch{Write: []index.Entry{stored(t, objects, "way/inside", "x")}, Keep: func(string, []byte) error { return nil }}
+	if err := s.Check(top, objects, nil, false); err == nil {
+		t.Error("a file in the way of a folder must be refused")
+	}
+}
