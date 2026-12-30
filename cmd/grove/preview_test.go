@@ -178,8 +178,6 @@ func TestMergePreviewOfNothingAndMistakes(t *testing.T) {
 	if got := output(p.grove, "merge", "--preview", "side"); got != "Would merge side into main\n  no files would change" {
 		t.Errorf("same change on both sides: %q", got)
 	}
-	// It only reads, so another command holding the lock does not matter.
-	p.grove.WriteFile(".grove/lock", nil)
 	if got := output(p.grove, "merge", "--preview", "main"); got != "Already up to date." {
 		t.Errorf("already merged: %q", got)
 	}
@@ -217,6 +215,19 @@ func TestMergePreviewRefusesAsMergeDoes(t *testing.T) {
 			t.Errorf("merge %s worked, so the preview was wrong to refuse", name)
 		}
 	}
+	t.Run("another command holds the lock", func(t *testing.T) {
+		t.Parallel()
+		p := sides(t, map[string]string{"f": "f\n"}, nil, map[string]string{"f": "F\n"})
+		p.grove.WriteFile(".grove/lock", nil)
+		refuses(t, p, "side", "modified:  f", "locked")
+		refuses(t, p, "main", "Already up to date.", "locked")
+	})
+	t.Run("a damaged undo record", func(t *testing.T) {
+		t.Parallel()
+		p := sides(t, map[string]string{"f": "f\n"}, nil, map[string]string{"f": "F\n"})
+		p.grove.WriteFile(".grove/undo/999", []byte("damaged\n"))
+		refuses(t, p, "side", "modified:  f", "damaged undo record")
+	})
 	t.Run("merged already, but a merge is in progress", func(t *testing.T) {
 		t.Parallel()
 		refuses(t, conflicted(t), "main", "Already up to date.", "unfinished")
@@ -232,7 +243,7 @@ func TestMergePreviewRefusesAsMergeDoes(t *testing.T) {
 		p := conflicted(t)
 		base := output(p.grove, "merge-base", "main", "side")
 		p.grove.WriteFile(".grove/refs/heads/main", []byte(base+"\n"))
-		refuses(t, p, "side", "Would fast-forward", "HEAD has moved")
+		refuses(t, p, "side", "Would fast-forward", "the next grove merge only says so")
 	})
 	t.Run("a damaged object where the combined file would go", func(t *testing.T) {
 		t.Parallel()
@@ -244,6 +255,68 @@ func TestMergePreviewRefusesAsMergeDoes(t *testing.T) {
 		}
 		p.grove.WriteFile(".grove/objects/"+id[:2]+"/"+id[2:], []byte("damaged"))
 		refuses(t, p, "side", "modified:  f", "corrupt")
+	})
+}
+
+// combining is a history whose merge of side combines one file without conflicts.
+func combining(t *testing.T) (p pair, combined string) {
+	t.Helper()
+	p = sides(t, map[string]string{"f": poem}, map[string]string{"f": "ONE\n" + poem}, map[string]string{"f": poem + "eight\n"})
+	p.grove.WriteFile("probe", []byte("ONE\n"+poem+"eight\n"))
+	combined = output(p.grove, "hash-object", "probe")
+	if err := os.Remove(filepath.Join(p.grove.Dir, "probe")); err != nil {
+		t.Fatal(err)
+	}
+	return p, combined
+}
+
+// A crash can leave an empty file where an object goes. The merge writes over
+// it, so it is no reason to refuse.
+func TestMergePreviewOverAnEmptyObjectFile(t *testing.T) {
+	t.Parallel()
+	p, id := combining(t)
+	p.grove.WriteFile(".grove/objects/"+id[:2]+"/"+id[2:], nil)
+	if got := output(p.grove, "merge", "--preview", "side"); got != "Would merge side into main\n  modified:  f" {
+		t.Errorf("preview: %q", got)
+	}
+	p.grove.MustRunGrove("merge", "side")
+}
+
+// Without a name or a date for the commit, merge must stop before it writes,
+// not after.
+func TestMergeWithNobodyToCommitAs(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range map[string]func(p pair){
+		"no name": func(p pair) {
+			p.grove.SetEnv("GROVE_AUTHOR_NAME", "")
+			p.grove.WriteFile(".grove/config", []byte("[core]\n\trepositoryformatversion = 0\n"))
+		},
+		"a date that is not one": func(p pair) { p.grove.SetEnv("GROVE_AUTHOR_DATE", "yesterday") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, _ := combining(t)
+			spoil(p)
+			before := snapshot(t, p.grove.Dir)
+			for _, args := range [][]string{{"merge", "--preview", "side"}, {"merge", "side"}} {
+				res := p.grove.RunGrove(args...)
+				if res.ExitCode == 0 || !strings.Contains(res.Stderr, "the merge commit could not be made") {
+					t.Errorf("grove %q: exit=%d stderr=%q", args, res.ExitCode, res.Stderr)
+				}
+			}
+			if now := snapshot(t, p.grove.Dir); !maps.Equal(now, before) {
+				t.Errorf("merge changed files before it failed: %v", now)
+			}
+			assertNoMerge(t, p.grove)
+		})
+	}
+	// Moving forward makes no commit, so it needs neither.
+	t.Run("fast-forward", func(t *testing.T) {
+		t.Parallel()
+		p := sides(t, map[string]string{"f": "f\n"}, nil, map[string]string{"f": "F\n"})
+		p.grove.SetEnv("GROVE_AUTHOR_DATE", "yesterday")
+		p.grove.MustRunGrove("merge", "--preview", "side")
+		p.grove.MustRunGrove("merge", "side")
 	})
 }
 

@@ -114,7 +114,7 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 	if err != nil {
 		return err
 	}
-	s, staged, err := mergeSwitch(c, r, ours, res, nil)
+	s, staged, err := mergeSwitch(c, r, m, found, ours, res, nil)
 	if err != nil {
 		return err
 	}
@@ -164,7 +164,7 @@ func describeMerge(r *repo.Repo, head refs.Head, name string) (refs.Merge, []str
 // mergeSwitch works out the files a merge would write, and makes the checks it
 // has to pass before anything is written. unstored holds the contents that are
 // not in the object store.
-func mergeSwitch(c *cli, r *repo.Repo, ours []index.Entry, res merge.Result, unstored map[string][]byte) (s worktree.Switch, staged []index.Entry, err error) {
+func mergeSwitch(c *cli, r *repo.Repo, m refs.Merge, found []string, ours []index.Entry, res merge.Result, unstored map[string][]byte) (s worktree.Switch, staged []index.Entry, err error) {
 	if staged, err = loadIndex(r); err != nil {
 		return s, nil, err
 	}
@@ -176,7 +176,32 @@ func mergeSwitch(c *cli, r *repo.Repo, ours []index.Entry, res merge.Result, uns
 		return s, nil, err
 	}
 	s.Unstored = unstored
-	return s, staged, s.Check(r.WorkTree, r.Path("objects"), ours, foldCase)
+	if err := s.Check(r.WorkTree, r.Path("objects"), ours, foldCase); err != nil {
+		return s, nil, err
+	}
+	// A merge that commits by itself does so once the files are written, which
+	// is too late to find there is nobody to commit as.
+	if found[0] != m.Ours && len(res.Conflicts) == 0 {
+		err = canCommit(r, m.Theirs)
+	}
+	return s, staged, err
+}
+
+// canCommit reports why a merge commit could not be stored, if it could not.
+// Any object ID does for tree, as only the form of the commit is checked.
+func canCommit(r *repo.Repo, tree string) error {
+	cfg, err := r.Config()
+	if err != nil {
+		return err
+	}
+	author, committer, err := buildSignatures(cfg)
+	if err == nil {
+		_, err = object.EncodeCommit(object.Commit{Tree: tree, Author: author, Committer: committer, Message: "merge"})
+	}
+	if err != nil {
+		return fmt.Errorf("cannot merge, as the merge commit could not be made: %w (check [user] in .grove/config and the GROVE_AUTHOR_ and GROVE_COMMITTER_ variables)", err)
+	}
+	return nil
 }
 
 // mergeBases finds again the common ancestors that a recorded merge started

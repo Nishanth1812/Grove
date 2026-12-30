@@ -98,7 +98,7 @@ A switch can be cut short by a crash, a full disk or, on Windows, a file another
 
 `grove merge <branch>` brings that branch into yours. If your branch has no commits of its own, it just moves forward. Otherwise Grove combines both sides, starting from the commit they share, and records a merge commit. A commit ID works in place of a branch name.
 
-It refuses to start, and changes nothing, if you have uncommitted changes, if one side has a file where the other has a folder of the same name, or if the two share no history.
+It refuses to start, and changes nothing, if you have uncommitted changes, if one side has a file where the other has a folder of the same name, or if the two share no history. A merge that would commit by itself also needs a name and email to commit with.
 
 ### Looking before you merge
 

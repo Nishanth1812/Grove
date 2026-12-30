@@ -218,11 +218,12 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 	// Better to find a missing or damaged file now than halfway through.
 	return object.Each(len(s.Write), func(i int) error {
 		e := s.Write[i]
-		typ, _, err := object.Stat(objectsDir, e.ID)
-		// One not stored yet may still have a damaged file where it would go.
-		if _, ok := s.Unstored[e.ID]; ok && errors.Is(err, object.ErrNotFound) {
+		// The merge stores one that is not stored yet, unless a damaged file is
+		// already where it goes.
+		if _, ok := s.Unstored[e.ID]; ok && object.Unwritten(objectsDir, e.ID) {
 			return nil
 		}
+		typ, _, err := object.Stat(objectsDir, e.ID)
 		if err == nil && typ != object.TypeBlob {
 			err = fmt.Errorf("object %s is a %s, not a blob", e.ID, typ)
 		}

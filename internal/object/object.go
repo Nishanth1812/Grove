@@ -143,6 +143,13 @@ func realDir(dir string) error {
 
 // Write compresses and atomically stores an object under objectsDir/xx/yyyy...
 // If an object with the same ID already exists, Write skips writing it again.
+// Unwritten reports whether nothing is stored under the full ID id, or only the
+// empty file a crash can leave, so that Write would store it.
+func Unwritten(objectsDir, id string) bool {
+	info, err := os.Lstat(filepath.Join(objectsDir, id[:2], id[2:]))
+	return errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular() && info.Size() == 0
+}
+
 func Write(objectsDir string, objType Type, data []byte) (string, error) {
 	id, err := Hash(objType, data)
 	if err != nil {

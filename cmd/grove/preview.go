@@ -8,6 +8,7 @@ import (
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/merge"
+	"github.com/Nishanth1812/grove/internal/oplog"
 	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
 )
@@ -53,7 +54,7 @@ func previewMerge(c *cli, r *repo.Repo, name string) error {
 		return stop
 	}
 	// Then the checks the merge makes before it writes anything.
-	if _, _, err := mergeSwitch(c, r, ours, res, held); err != nil {
+	if _, _, err := mergeSwitch(c, r, m, found, ours, res, held); err != nil {
 		return err
 	}
 	switch n := len(res.Conflicts); n {
@@ -66,9 +67,22 @@ func previewMerge(c *cli, r *repo.Repo, name string) error {
 	}
 }
 
-// mergeBlocked says why what is on record would stop a merge: stop is nil if
-// nothing would. It reads what merge reads and tidies nothing away.
+// mergeBlocked says why a merge would not get as far as the files: stop is nil
+// if nothing is in its way. It reads what merge reads and tidies nothing away.
 func mergeBlocked(r *repo.Repo, head refs.Head) (stop, err error) {
+	if err := r.Locked(); err != nil {
+		return err, nil
+	}
+	// merge records itself for undo first, after the newest record there.
+	numbers, err := oplog.Numbers(r)
+	if err != nil {
+		return nil, err
+	}
+	if len(numbers) > 0 {
+		if _, err := oplog.Read(r, numbers[len(numbers)-1]); err != nil {
+			return fmt.Errorf("%w; move it elsewhere to carry on", err), nil
+		}
+	}
 	m, merging, err := refs.ReadMerge(r)
 	if err != nil {
 		return nil, err
@@ -79,7 +93,7 @@ func mergeBlocked(r *repo.Repo, head refs.Head) (stop, err error) {
 	}
 	switch {
 	case merging && m.Ours != head.ID && !mergeFinished(r, m, head.ID):
-		return fmt.Errorf("cannot merge: HEAD has moved since the merge of %s began; grove merge would only say so and forget it, so check grove status first", m.Name), nil
+		return fmt.Errorf("cannot merge: HEAD has moved since the merge of %s began; check grove status, then know that the next grove merge only says so and forgets that merge", m.Name), nil
 	case merging && m.Ours == head.ID, pending != "" && pending != head.ID:
 		return errors.New("cannot merge: a merge, switch or undo is unfinished (see grove status)"), nil
 	}
