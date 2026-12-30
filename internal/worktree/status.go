@@ -55,6 +55,13 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 
 	either := maps.Clone(before)
 	maps.Copy(either, listedAt)
+	// Files that only reading can settle, by their place in st.Changes.
+	type unread struct {
+		at    int
+		file  File
+		entry index.Entry
+	}
+	var toRead []unread
 	for _, path := range slices.Sorted(maps.Keys(either)) {
 		old, inCommit := before[path]
 		e, inList := listedAt[path]
@@ -73,16 +80,27 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 				c.Unstaged = 'T' // add keeps it, so it is not gone
 			} else if !found {
 				c.Unstaged = 'D'
-			} else if differs, err := changed(top, f, e); err != nil {
-				return Status{}, err
-			} else if differs {
+			} else if differs, unsure := compareDetails(f, e); differs {
 				c.Unstaged = 'M'
+			} else if unsure {
+				toRead = append(toRead, unread{len(st.Changes), f, e})
 			}
 		}
-		if c.Staged != ' ' || c.Unstaged != ' ' {
-			st.Changes = append(st.Changes, c)
-		}
+		st.Changes = append(st.Changes, c)
 	}
+	// Reading is the slow part, so several files are read at once.
+	err = object.Each(len(toRead), func(i int) error {
+		u := toRead[i]
+		differs, err := contentDiffers(top, u.file, u.entry)
+		if differs {
+			st.Changes[u.at].Unstaged = 'M'
+		}
+		return err
+	})
+	if err != nil {
+		return Status{}, err
+	}
+	st.Changes = slices.DeleteFunc(st.Changes, func(c Change) bool { return c.Staged == ' ' && c.Unstaged == ' ' })
 	return st, nil
 }
 
@@ -116,17 +134,20 @@ func untrackedName(top, rel string, listed Listed) string {
 	return rel
 }
 
-// changed reports whether the file on disk is no longer what was staged. The
-// file is only read when its size or time differs from the list's, or the list
-// has no time it can trust (index.Read sets that to 0).
-func changed(top string, f File, e index.Entry) (bool, error) {
+// compareDetails settles what it can without reading the file: that it is no
+// longer what was staged, or that only its content can tell. It has to be read
+// when its size or time differs from the list's, or the list has no time it can
+// trust (index.Read sets that to 0).
+func compareDetails(f File, e index.Entry) (differs, unsure bool) {
 	// Windows cannot tell whether a file is executable.
 	if runtime.GOOS != "windows" && FileMode(f.Info.Mode()) != e.Mode {
-		return true, nil
+		return true, false
 	}
-	if e.MTime != 0 && f.Info.ModTime().UnixNano() == e.MTime && f.Info.Size() == e.Size {
-		return false, nil
-	}
+	return false, e.MTime == 0 || f.Info.ModTime().UnixNano() != e.MTime || f.Info.Size() != e.Size
+}
+
+// contentDiffers reads the file to see whether it still holds what was staged.
+func contentDiffers(top string, f File, e index.Entry) (bool, error) {
 	data, err := os.ReadFile(filepath.Join(top, filepath.FromSlash(f.Path)))
 	if err != nil {
 		return false, err
