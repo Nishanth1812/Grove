@@ -135,7 +135,7 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 func describeMerge(r *repo.Repo, head refs.Head, name string) (refs.Merge, []string, error) {
 	var m refs.Merge
 	if head.ID == "" {
-		return m, nil, errors.New("cannot merge before the first commit; use grove checkout")
+		return m, nil, fmt.Errorf("cannot merge: %w", refs.ErrNoCommits)
 	}
 	target, err := findTarget(r, name)
 	if err != nil {

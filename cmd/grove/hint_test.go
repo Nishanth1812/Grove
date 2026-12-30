@@ -26,8 +26,9 @@ func TestErrorsSayWhatToRunNext(t *testing.T) {
 	}{
 		{outside, []string{"status"}, "grove init"},
 		{outside, []string{"log"}, "grove init"},
-		{empty, []string{"log"}, "grove commit"},
-		{empty, []string{"branch", "b"}, "grove commit"},
+		{empty, []string{"log"}, "grove commit -m <message>"},
+		{empty, []string{"branch", "b"}, "grove commit -m <message>"},
+		{empty, []string{"merge", "main"}, "grove commit -m <message>"},
 		{full, []string{"checkout", "nothing"}, "grove branch"},
 		{full, []string{"merge", "nothing"}, "grove branch"},
 		{full, []string{"branch", "main"}, "grove checkout"},

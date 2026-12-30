@@ -200,3 +200,65 @@ func TestMergePreviewOfNothingAndMistakes(t *testing.T) {
 		t.Error("a preview before the first commit worked")
 	}
 }
+
+func TestMergePreviewRefusesAsMergeDoes(t *testing.T) {
+	t.Parallel()
+	refuses := func(t *testing.T, p pair, name, stdout, stderr string) {
+		t.Helper()
+		disk := everything(t, p.grove.Dir)
+		res := p.grove.RunGrove("merge", "--preview", name)
+		if res.ExitCode == 0 || !strings.Contains(res.Stdout, stdout) || !strings.Contains(res.Stderr, stderr) {
+			t.Errorf("merge --preview %s: exit=%d stdout=%q stderr=%q", name, res.ExitCode, res.Stdout, res.Stderr)
+		}
+		if now := everything(t, p.grove.Dir); !maps.Equal(now, disk) {
+			t.Errorf("the preview changed the disk")
+		}
+		if res := p.grove.RunGrove("merge", name); res.ExitCode == 0 {
+			t.Errorf("merge %s worked, so the preview was wrong to refuse", name)
+		}
+	}
+	t.Run("merged already, but a merge is in progress", func(t *testing.T) {
+		t.Parallel()
+		refuses(t, conflicted(t), "main", "Already up to date.", "unfinished")
+	})
+	t.Run("merged already, but an undo was cut short", func(t *testing.T) {
+		t.Parallel()
+		p := sides(t, map[string]string{"f": "f\n"}, nil, map[string]string{"f": "F\n"})
+		p.grove.WriteFile(".grove/CHECKOUT", []byte("undo 1\n"))
+		refuses(t, p, "main", "Already up to date.", "unfinished")
+	})
+	t.Run("a record left by a merge that HEAD moved away from", func(t *testing.T) {
+		t.Parallel()
+		p := conflicted(t)
+		base := output(p.grove, "merge-base", "main", "side")
+		p.grove.WriteFile(".grove/refs/heads/main", []byte(base+"\n"))
+		refuses(t, p, "side", "Would fast-forward", "HEAD has moved")
+	})
+	t.Run("a damaged object where the combined file would go", func(t *testing.T) {
+		t.Parallel()
+		p := sides(t, map[string]string{"f": poem}, map[string]string{"f": "ONE\n" + poem}, map[string]string{"f": poem + "eight\n"})
+		p.grove.WriteFile("probe", []byte("ONE\n"+poem+"eight\n"))
+		id := output(p.grove, "hash-object", "probe")
+		if err := os.Remove(filepath.Join(p.grove.Dir, "probe")); err != nil {
+			t.Fatal(err)
+		}
+		p.grove.WriteFile(".grove/objects/"+id[:2]+"/"+id[2:], []byte("damaged"))
+		refuses(t, p, "side", "modified:  f", "corrupt")
+	})
+}
+
+func TestMergePreviewDetachedWithoutAStagingList(t *testing.T) {
+	t.Parallel()
+	p := sides(t, map[string]string{"a": "a\n"}, map[string]string{"a": "A\n"}, map[string]string{"b": "b\n"})
+	p.grove.MustRunGrove("checkout", output(p.grove, "rev-parse", "HEAD"))
+	if err := os.Remove(filepath.Join(p.grove.Dir, ".grove", "grove-index")); err != nil {
+		t.Fatal(err)
+	}
+	disk := everything(t, p.grove.Dir)
+	if got := output(p.grove, "merge", "--preview", "side"); got != "Would merge side into HEAD\n  new:       b" {
+		t.Errorf("preview: %q", got)
+	}
+	if now := everything(t, p.grove.Dir); !maps.Equal(now, disk) {
+		t.Errorf("the preview changed the disk")
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -83,4 +84,18 @@ func TestAddWarnsAboutRiskyFiles(t *testing.T) {
 	check("after an edit", warned("add", "."), ".env")
 	e.MustRunGrove("rm", "--cached", ".env")
 	check("put back", warned("add", ".env"), ".env")
+}
+
+func TestAddWarnsAboutASecondSpelling(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile(".env", []byte("A=1\n"))
+	e.MustRunGrove("add", ".env")
+	e.WriteFile(".ENV", []byte("A=1\n"))
+	if entries, err := os.ReadDir(e.Dir); err != nil || len(entries) != 3 {
+		t.Skip("this disk ignores letter case")
+	}
+	if got := e.MustRunGrove("add", ".ENV").Stderr; !strings.Contains(got, "warning: .ENV ") {
+		t.Errorf("stderr = %q", got)
+	}
 }

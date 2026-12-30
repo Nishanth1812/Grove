@@ -23,9 +23,14 @@ func previewMerge(c *cli, r *repo.Repo, name string) error {
 	if err != nil {
 		return err
 	}
+	// What would stop merge before it got to the files.
+	stop, err := mergeBlocked(r, head)
+	if err != nil {
+		return err
+	}
 	if found[0] == m.Theirs {
 		fmt.Fprintln(c.stdout, "Already up to date.")
-		return nil
+		return stop
 	}
 	held := map[string][]byte{}
 	ours, res, err := planMerge(r, m, found, held)
@@ -44,18 +49,10 @@ func previewMerge(c *cli, r *repo.Repo, name string) error {
 	}
 	printPreview(c, ours, res)
 
+	if stop != nil {
+		return stop
+	}
 	// Then the checks the merge makes before it writes anything.
-	recorded, merging, err := refs.ReadMerge(r)
-	if err != nil {
-		return err
-	}
-	pending, err := refs.PendingSwitch(r)
-	if err != nil {
-		return err
-	}
-	if merging && recorded.Ours == head.ID || pending != "" && pending != head.ID {
-		return errors.New("cannot merge: a merge, switch or undo is unfinished (see grove status)")
-	}
 	if _, _, err := mergeSwitch(c, r, ours, res, held); err != nil {
 		return err
 	}
@@ -67,6 +64,26 @@ func previewMerge(c *cli, r *repo.Repo, name string) error {
 	default:
 		return fmt.Errorf("the merge would stop with %d conflicts to fix", n)
 	}
+}
+
+// mergeBlocked says why what is on record would stop a merge: stop is nil if
+// nothing would. It reads what merge reads and tidies nothing away.
+func mergeBlocked(r *repo.Repo, head refs.Head) (stop, err error) {
+	m, merging, err := refs.ReadMerge(r)
+	if err != nil {
+		return nil, err
+	}
+	pending, err := refs.PendingSwitch(r)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case merging && m.Ours != head.ID && !mergeFinished(r, m, head.ID):
+		return fmt.Errorf("cannot merge: HEAD has moved since the merge of %s began; grove merge would only say so and forget it, so check grove status first", m.Name), nil
+	case merging && m.Ours == head.ID, pending != "" && pending != head.ID:
+		return errors.New("cannot merge: a merge, switch or undo is unfinished (see grove status)"), nil
+	}
+	return nil, nil
 }
 
 // printPreview lists the paths the merge would change or leave in conflict.
@@ -83,13 +100,9 @@ func printPreview(c *cli, ours []index.Entry, res merge.Result) {
 	for _, k := range res.Conflicts {
 		clashed[k.Path] = k.Code
 	}
-	// A conflict can leave our version in place, so it is not in either list of
-	// changes.
+	// Every conflict leaves a file in res.Folder, so these are all the paths.
 	all := maps.Clone(before)
 	maps.Copy(all, after)
-	for _, k := range res.Conflicts {
-		all[k.Path] = index.Entry{}
-	}
 	listed := false
 	for _, path := range slices.Sorted(maps.Keys(all)) {
 		was, had := before[path]

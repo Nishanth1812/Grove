@@ -146,7 +146,7 @@ func nextStep(err error) string {
 	case errors.Is(err, repo.ErrNotRepository):
 		return "grove init makes one here"
 	case errors.Is(err, refs.ErrNoCommits):
-		return "make the first one with grove add, then grove commit"
+		return "make the first one with grove add, then grove commit -m <message>"
 	case errors.Is(err, refs.ErrUnknownRevision):
 		return "grove branch lists the branches, and grove log the commits"
 	case errors.Is(err, refs.ErrBranchExists):

@@ -164,3 +164,16 @@ func TestJSONMistakes(t *testing.T) {
 		}
 	}
 }
+
+func TestLogFlags(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	if res := e.RunGrove("log", "--json", "--help"); res.ExitCode != 0 || !strings.Contains(res.Stdout, "grove log [--json] [<rev>]") {
+		t.Errorf("help: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	for _, args := range [][]string{{"log", "--json", "--unknown"}, {"log", "--unknown"}, {"log", ""}, {"log", "--json", "--json"}} {
+		if res := e.RunGrove(args...); res.ExitCode == 0 || !strings.Contains(res.Stderr, "usage:") {
+			t.Errorf("grove %q: exit=%d stderr=%q", args, res.ExitCode, res.Stderr)
+		}
+	}
+}

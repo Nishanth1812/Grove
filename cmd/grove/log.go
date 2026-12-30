@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,7 +18,11 @@ func runLog(c *cli, args []string) error {
 	if asJSON {
 		args = args[1:]
 	}
-	if len(args) > 1 {
+	if len(args) == 1 && isHelpFlag(args[0]) {
+		return flag.ErrHelp
+	}
+	// No revision is empty or starts with a dash.
+	if len(args) > 1 || len(args) == 1 && (args[0] == "" || strings.HasPrefix(args[0], "-")) {
 		return fmt.Errorf("usage: grove log [--json] [<rev>]")
 	}
 	rev := "HEAD"

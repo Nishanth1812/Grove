@@ -288,8 +288,8 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		if ok && runtime.GOOS == "windows" {
 			mode = prev.Mode
 		}
-		// Said once, not on every add of the same content.
-		if why := done[i].risk; why != "" && (!ok || prev.ID != id) {
+		// Said once, not on every add of what this very file already had staged.
+		if why := done[i].risk; why != "" && !(ok && prev.ID == id && (prev.Path == f || same(prev.Path, f))) {
 			fmt.Fprintf(warn, "warning: %s %s; it is staged all the same (grove rm --cached takes it off the list)\n", quotePath(f, true), why)
 		}
 		added[strings.ToLower(f)] = f
