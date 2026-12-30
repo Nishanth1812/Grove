@@ -88,6 +88,7 @@ grove add .
 grove commit -m "Try an idea"
 
 grove checkout main
+grove merge --preview idea      # see what merging would do
 grove merge idea                # bring the idea back
 grove log
 grove undo                      # changed your mind? take the merge back
