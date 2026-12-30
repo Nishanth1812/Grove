@@ -282,6 +282,8 @@ func printConflicts(c *cli, m refs.Merge, res merge.Result) {
 	for _, k := range res.Conflicts {
 		path := quotePath(k.Path, false)
 		switch {
+		case k.Why != "":
+			fmt.Fprintf(c.stdout, "CONFLICT (%s): %s: %s; ours is kept\n", conflictKind(k.Code), path, k.Why)
 		case k.Code == "DU":
 			fmt.Fprintf(c.stdout, "CONFLICT (modify/delete): %s deleted in HEAD and modified in %s; theirs is in the folder\n", path, m.Name)
 		case k.Code == "UD":

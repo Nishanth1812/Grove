@@ -617,3 +617,61 @@ func TestMergeWithTwoCommonAncestorsMatchesGit(t *testing.T) {
 		p.same("after the merge")
 	})
 }
+
+// Grove merges a JSON file by its keys, so it parts from Git here.
+func TestMergeJSONByKey(t *testing.T) {
+	t.Parallel()
+	const base = "{\n  \"a\": 1\n}\n"
+	p := sides(t,
+		map[string]string{"f.json": base},
+		map[string]string{"f.json": "{\n  \"a\": 1,\n  \"b\": 2\n}\n"},
+		map[string]string{"f.json": "{\n  \"a\": 1,\n  \"c\": 3\n}\n"})
+	if res := p.git.RunGit("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("Git merged it cleanly")
+	}
+	if got := output(p.grove, "merge", "--preview", "side"); !strings.Contains(got, "modified:  f.json") {
+		t.Errorf("preview:\n%s", got)
+	}
+	p.grove.MustRunGrove("merge", "side")
+	const want = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}\n"
+	if got := contents(t, p.grove, "f.json"); got != want {
+		t.Errorf("merged: %q", got)
+	}
+	assertNoMerge(t, p.grove)
+}
+
+// Lines that merge can still hold one key changed two ways: our file stays, the
+// key is named, and resolving, aborting and finishing work as for any conflict.
+func TestMergeJSONKeyClash(t *testing.T) {
+	t.Parallel()
+	const ours = "{\"list\": [\n0,\n2,\n3\n]}\n"
+	p := sides(t,
+		map[string]string{"f.json": "{\"list\": [\n1,\n2,\n3\n]}\n"},
+		map[string]string{"f.json": ours},
+		map[string]string{"f.json": "{\"list\": [\n1,\n2,\n4\n]}\n"})
+	res := p.grove.RunGrove("merge", "side")
+	if res.ExitCode == 0 || !strings.Contains(res.Stdout, `CONFLICT (content): f.json: both sides changed "list" differently; ours is kept`) {
+		t.Fatalf("expected a conflict: %d %q %q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if got := contents(t, p.grove, "f.json"); got != ours {
+		t.Errorf("our file changed: %q", got)
+	}
+	if got := output(p.grove, "status", "--short"); !strings.Contains(got, "UU f.json") {
+		t.Errorf("status: %q", got)
+	}
+	p.grove.MustRunGrove("merge", "--abort")
+	assertNoMerge(t, p.grove)
+	p.grove.RunGrove("merge", "side")
+	p.grove.MustRunGrove("add", "f.json")
+	p.grove.MustRunGrove("commit")
+	assertNoMerge(t, p.grove)
+}
+
+func contents(t *testing.T, env *testutil.Env, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(env.Dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}

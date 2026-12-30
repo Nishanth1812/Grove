@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/object"
@@ -12,8 +13,9 @@ import (
 
 // Conflict is a path the merge could not settle. Code says how, as Git's status
 // does: "UU" both changed it, "AA" both added it, "DU" we deleted it and they
-// changed it, "UD" the other way round.
-type Conflict struct{ Path, Code string }
+// changed it, "UD" the other way round. Why says what clashed in a JSON file;
+// it is not recorded with the merge.
+type Conflict struct{ Path, Code, Why string }
 
 // Result is what a merge of two commits' files comes to.
 type Result struct {
@@ -67,8 +69,8 @@ func Files(blobs Blobs, base, ours, theirs []index.Entry, labels Labels) (Result
 	keep := func(folder, staged index.Entry) {
 		res.Folder, res.Staged = append(res.Folder, folder), append(res.Staged, staged)
 	}
-	conflict := func(path, code string) {
-		res.Conflicts = append(res.Conflicts, Conflict{path, code})
+	conflict := func(path, code, why string) {
+		res.Conflicts = append(res.Conflicts, Conflict{path, code, why})
 	}
 	for _, path := range slices.Sorted(maps.Keys(all)) {
 		was, inBase := b[path]
@@ -88,16 +90,16 @@ func Files(blobs Blobs, base, ours, theirs []index.Entry, labels Labels) (Result
 			}
 		case !inOurs: // changed on their side, deleted on ours: keep the file
 			keep(other, other)
-			conflict(path, "DU")
+			conflict(path, "DU", "")
 		case !inTheirs:
 			keep(mine, mine)
-			conflict(path, "UD")
+			conflict(path, "UD", "")
 		default:
 			code := "UU"
 			if !inBase {
 				code = "AA"
 			}
-			merged, clashed := mine, false
+			merged, clashed, why := mine, false, ""
 			switch {
 			case mine.Mode == other.Mode, inBase && was.Mode == other.Mode:
 			case inBase && was.Mode == mine.Mode:
@@ -131,6 +133,16 @@ func Files(blobs Blobs, base, ours, theirs []index.Entry, labels Labels) (Result
 					break
 				}
 				data, unsettled := Lines(versions[0], versions[1], versions[2], labels)
+				if inBase && strings.HasSuffix(strings.ToLower(path), ".json") {
+					if byKey, clash, ok := JSON(versions[0], versions[1], versions[2]); ok {
+						switch {
+						case clash == "":
+							data, unsettled = byKey, false
+						case !unsettled: // no lines to mark: ours stays as it is
+							data, unsettled, why = versions[1], true, clash
+						}
+					}
+				}
 				id, err := blobs.write(data)
 				if err != nil {
 					return Result{}, fmt.Errorf("%s: %w", path, err)
@@ -144,7 +156,7 @@ func Files(blobs Blobs, base, ours, theirs []index.Entry, labels Labels) (Result
 			}
 			keep(inFolder, merged)
 			if clashed {
-				conflict(path, code)
+				conflict(path, code, why)
 			}
 		}
 	}

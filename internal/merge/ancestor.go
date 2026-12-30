@@ -77,8 +77,8 @@ func Ancestor(blobs Blobs, found []string, read func(id string) (object.Commit, 
 }
 
 // unsettledAsBefore takes the older version of each file that two ancestors
-// disagree on and no markers can show: one that was deleted by one of them, or
-// a binary one.
+// disagree on and no markers can show: one that was deleted by one of them, a
+// binary one, or a JSON one whose lines merge but whose keys do not.
 func unsettledAsBefore(res Result, base []index.Entry) []index.Entry {
 	older := make(map[string]index.Entry, len(base))
 	for _, e := range base {
