@@ -74,7 +74,7 @@ func TestFiles(t *testing.T) {
 			"f=<<<<<<< HEAD\n2\n||||||| abc1234\n=======\n3\n>>>>>>> side\n", "f=2\n", "AA f"},
 		"a folder emptied by them": {[]string{"d/a=1"}, []string{"d/a=1"}, []string{"d=2"}, "d=2", "", ""},
 	} {
-		res, err := merge.Files(objects, version(t, objects, c.base...), version(t, objects, c.ours...), version(t, objects, c.theirs...), labels)
+		res, err := merge.Files(merge.Blobs{Dir: objects}, version(t, objects, c.base...), version(t, objects, c.ours...), version(t, objects, c.theirs...), labels)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
@@ -102,11 +102,11 @@ func TestFiles(t *testing.T) {
 func TestFilesRefuses(t *testing.T) {
 	objects := t.TempDir()
 	v := func(files ...string) []index.Entry { return version(t, objects, files...) }
-	if _, err := merge.Files(objects, nil, v("d=1"), v("d/a=2"), labels); err == nil || !strings.Contains(err.Error(), `"d"`) {
+	if _, err := merge.Files(merge.Blobs{Dir: objects}, nil, v("d=1"), v("d/a=2"), labels); err == nil || !strings.Contains(err.Error(), `"d"`) {
 		t.Errorf("file against folder: %v", err)
 	}
 	gone := []index.Entry{{Mode: object.ModeFile, ID: strings.Repeat("1", 40), Path: "f"}}
-	if _, err := merge.Files(objects, v("f=1"), v("f=2"), gone, labels); err == nil {
+	if _, err := merge.Files(merge.Blobs{Dir: objects}, v("f=1"), v("f=2"), gone, labels); err == nil {
 		t.Error("missing blob: expected an error")
 	}
 }

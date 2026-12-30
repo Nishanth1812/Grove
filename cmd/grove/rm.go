@@ -66,7 +66,7 @@ func runRm(c *cli, args []string) error {
 			}
 		}
 		if !listed[rel] {
-			return fmt.Errorf("%s is not a file in the staging list", arg)
+			return fmt.Errorf("%s is not a file in the staging list; grove ls-files --stage lists them", arg)
 		}
 		remove[rel] = true
 	}

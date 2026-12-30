@@ -15,8 +15,9 @@ import (
 // runStatus only reads, so it takes no lock.
 func runStatus(c *cli, args []string) error {
 	short := len(args) == 1 && args[0] == "--short"
-	if len(args) > 0 && !short {
-		return fmt.Errorf("usage: grove status [--short]")
+	asJSON := len(args) == 1 && args[0] == "--json"
+	if len(args) > 0 && !short && !asJSON {
+		return fmt.Errorf("usage: grove status [--short | --json]")
 	}
 
 	r, err := repo.Open(c.cwd)
@@ -65,18 +66,25 @@ func runStatus(c *cli, args []string) error {
 			return err
 		}
 	}
-	// Kept out of --short output, which scripts read.
+	// Kept out of --short and --json output, which scripts read.
 	out := c.stdout
-	if short {
+	if short || asJSON {
 		out = c.stderr
+	}
+	report := statusReport{Branch: head.Branch, Head: head.ID}
+	if merging {
+		report.Merging = m.Name
 	}
 	verb, _, replaying := refs.Replay(pending)
 	switch {
 	case replaying:
+		report.Unfinished = verb
 		fmt.Fprintf(out, "%s is unfinished: run grove %s to finish it.\n", capital(aReplay(verb)), verb)
 	case pending != "" && pending != head.ID && merging:
+		report.Unfinished = "merge"
 		fmt.Fprintf(out, "A merge was cut short: run grove merge %s to finish it, or grove merge --abort.\n", m.Name)
 	case pending != "" && pending != head.ID:
+		report.Unfinished = "switch"
 		fmt.Fprintf(out, "A switch to %s is unfinished: %s.\n", pending[:7], howToFinish(head))
 	case merging && len(conflicts) > 0:
 		fmt.Fprintf(out, "You are merging %s and have conflicts: fix them, grove add the files, then grove commit.\n", m.Name)
@@ -84,9 +92,13 @@ func runStatus(c *cli, args []string) error {
 		fmt.Fprintf(out, "All conflicts are fixed but you are still merging %s: run grove commit.\n", m.Name)
 	}
 
-	if short {
+	switch {
+	case asJSON:
+		report.add(withConflicts(st, conflicts))
+		return writeJSON(c.stdout, report)
+	case short:
 		printShortStatus(c, withConflicts(st, conflicts))
-	} else {
+	default:
 		printStatus(c, head, st, conflicts)
 	}
 	return nil
@@ -95,6 +107,9 @@ func runStatus(c *cli, args []string) error {
 func capital(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
+
+// conflictWords says in words what each conflict code means.
+var conflictWords = map[string]string{"UU": "both modified", "AA": "both added", "DU": "deleted by us", "UD": "deleted by them"}
 
 // withConflicts shows each path in conflict under its code, as Git does.
 func withConflicts(st worktree.Status, conflicts []merge.Conflict) worktree.Status {
@@ -132,11 +147,10 @@ func printStatus(c *cli, head refs.Head, st worktree.Status, conflicts []merge.C
 
 	unmerged := make(map[string]bool, len(conflicts))
 	if len(conflicts) > 0 {
-		words := map[string]string{"UU": "both modified:", "AA": "both added:", "DU": "deleted by us:", "UD": "deleted by them:"}
 		fmt.Fprint(c.stdout, "\nUnmerged paths:\n")
 		for _, k := range conflicts {
 			unmerged[k.Path] = true
-			fmt.Fprintf(c.stdout, "\t%-17s%s\n", words[k.Code], quotePath(k.Path, false))
+			fmt.Fprintf(c.stdout, "\t%-17s%s\n", conflictWords[k.Code]+":", quotePath(k.Path, false))
 		}
 	}
 	group := func(title string, side func(worktree.Change) byte) {

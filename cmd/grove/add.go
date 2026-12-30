@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -81,7 +82,7 @@ func runAdd(c *cli, args []string) error {
 					return err
 				}
 				if rel = filepath.ToSlash(typed); !listed(rel) {
-					return fmt.Errorf("%s did not match any files", arg)
+					return fmt.Errorf("%s did not match any files; grove status lists what can be added", arg)
 				}
 			}
 		case info.IsDir():
@@ -100,7 +101,7 @@ func runAdd(c *cli, args []string) error {
 		targets = append(targets, target{rel, info != nil, info != nil && info.IsDir()})
 	}
 	slices.Sort(files)
-	if entries, err = stage(r, entries, targets, slices.Compact(files)); err != nil {
+	if entries, err = stage(r, entries, targets, slices.Compact(files), c.stderr); err != nil {
 		return err
 	}
 	if err := index.Write(r.Path(index.FileName), entries); err != nil {
@@ -157,8 +158,9 @@ type target struct {
 
 // stage replaces whatever was listed at or under the targets with files, storing
 // their blobs. If something is on disk at a target, listed files that are now
-// its parent folders go too.
-func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string) ([]index.Entry, error) {
+// its parent folders go too. A file that is new or changed and looks risky is
+// named in warn.
+func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string, warn io.Writer) ([]index.Entry, error) {
 	rels := make(map[string]bool, len(targets))
 	parents := make(map[string]bool) // of targets that are on disk
 	for _, t := range targets {
@@ -243,6 +245,7 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		info os.FileInfo
 		id   string
 		size int
+		risk string
 	}
 	done := make([]stored, len(files))
 	err := object.Each(len(files), func(i int) error {
@@ -263,7 +266,7 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		if err != nil {
 			return fmt.Errorf("store %s: %w", f, err)
 		}
-		done[i] = stored{info, id, len(data)}
+		done[i] = stored{info, id, len(data), risk(f, data)}
 		return nil
 	})
 	if err != nil {
@@ -284,6 +287,10 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		}
 		if ok && runtime.GOOS == "windows" {
 			mode = prev.Mode
+		}
+		// Said once, not on every add of what this very file already had staged.
+		if why := done[i].risk; why != "" && !(ok && prev.ID == id && (prev.Path == f || same(prev.Path, f))) {
+			fmt.Fprintf(warn, "warning: %s %s; it is staged all the same (grove rm --cached takes it off the list)\n", quotePath(f, true), why)
 		}
 		added[strings.ToLower(f)] = f
 		for i := range len(f) {

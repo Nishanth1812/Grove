@@ -12,6 +12,20 @@ import (
 // ErrLocked reports that .grove/lock already exists.
 var ErrLocked = errors.New("repository is locked")
 
+func lockedError(path string) error {
+	return fmt.Errorf("%w: another Grove command may be running; if one crashed, delete %s", ErrLocked, path)
+}
+
+// Locked returns the error Lock would give while the lock is taken, or nil. It
+// takes nothing, for a command that only says what another would do.
+func (r *Repo) Locked() error {
+	path := r.Path("lock")
+	if _, err := os.Lstat(path); err != nil {
+		return nil
+	}
+	return lockedError(path)
+}
+
 // Lock creates .grove/lock and returns the function that removes it. Every
 // command that changes refs, HEAD, the staging list or the folder holds it.
 // Ctrl+C or a request to stop removes it too: every write is a temporary file and
@@ -33,7 +47,7 @@ func (r *Repo) Lock() (unlock func(), err error) {
 	}()
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, os.ErrExist) {
-		return nil, fmt.Errorf("%w: another Grove command may be running; if one crashed, delete %s", ErrLocked, path)
+		return nil, lockedError(path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lock repository: %w", err)

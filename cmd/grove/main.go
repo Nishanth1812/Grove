@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/oplog"
+	"github.com/Nishanth1812/grove/internal/refs"
+	"github.com/Nishanth1812/grove/internal/repo"
 )
 
 type cli struct {
@@ -35,18 +37,18 @@ var commands = []command{
 	{name: "write-tree", usage: "grove write-tree", summary: "Create a tree object from the staging area", run: runWriteTree},
 	{name: "ls-tree", usage: "grove ls-tree [-r] <tree-id>", summary: "List the contents of a tree object", run: runLsTree},
 	{name: "commit-tree", usage: "grove commit-tree <tree-id> [-p <parent-id>]... -m <message>", summary: "Create a new commit object", run: runCommitTree},
-	{name: "log", usage: "grove log [<rev>]", summary: "Show commit history", run: runLog},
+	{name: "log", usage: "grove log [--json] [<rev>]", summary: "Show commit history", run: runLog},
 	{name: "commit", usage: "grove commit -m <message>", summary: "Record changes to the repository", run: runCommit},
 	{name: "branch", usage: "grove branch [<name>]", summary: "List or create branches", run: runBranch},
 	{name: "rev-parse", usage: "grove rev-parse <rev>", summary: "Resolve a revision name to a commit ID", run: runRevParse},
 	{name: "add", usage: "grove add <path>...", summary: "Stage files for the next commit", run: runAdd},
 	{name: "rm", usage: "grove rm --cached <path>...", summary: "Remove files from the staging area", run: runRm},
 	{name: "ls-files", usage: "grove ls-files --stage", summary: "Show staged files", run: runLsFiles},
-	{name: "status", usage: "grove status [--short]", summary: "Show the working tree status", run: runStatus},
+	{name: "status", usage: "grove status [--short | --json]", summary: "Show the working tree status", run: runStatus},
 	{name: "checkout", usage: "grove checkout (<branch> | <commit> | -b <new-branch>)", summary: "Switch branches or create a new branch", run: runCheckout},
 	{name: "diff", usage: "grove diff [--staged | <commit> <commit>]", summary: "Show line-by-line changes", run: runDiff},
 	{name: "merge-base", usage: "grove merge-base <commit> <commit>", summary: "Find the common ancestor of two commits", run: runMergeBase},
-	{name: "merge", usage: "grove merge (<branch> | <commit> | --abort)", summary: "Join two development histories", run: runMerge},
+	{name: "merge", usage: "grove merge ([--preview] (<branch> | <commit>) | --abort)", summary: "Join two development histories", run: runMerge},
 	{name: "undo", usage: "grove undo [--list]", summary: "Reverse the last change", run: runUndo},
 	{name: "redo", usage: "grove redo", summary: "Reapply the last undone change", run: runRedo},
 	{name: "version", usage: "grove version", summary: "Show which version this is", run: runVersion},
@@ -129,9 +131,28 @@ func (c *cli) run(args []string) int {
 
 	if err != nil {
 		fmt.Fprintf(c.stderr, "grove: %v\n", err)
+		if next := nextStep(err); next != "" {
+			fmt.Fprintln(c.stderr, next)
+		}
 		return 1
 	}
 	return 0
+}
+
+// nextStep says what to run about the errors that come from below the commands,
+// which do not know them. Commands put it in their own messages.
+func nextStep(err error) string {
+	switch {
+	case errors.Is(err, repo.ErrNotRepository):
+		return "grove init makes one here"
+	case errors.Is(err, refs.ErrNoCommits):
+		return "make the first one with grove add, then grove commit -m <message>"
+	case errors.Is(err, refs.ErrUnknownRevision):
+		return "grove branch lists the branches, and grove log the commits"
+	case errors.Is(err, refs.ErrBranchExists):
+		return "grove branch lists the branches, and grove checkout switches to one"
+	}
+	return ""
 }
 
 func (c *cli) runHelp(args []string) error {

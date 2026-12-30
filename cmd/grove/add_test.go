@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -511,7 +512,7 @@ func TestStageRefusesALink(t *testing.T) {
 		t.Skipf("symlinks not permitted: %v", err)
 	}
 	// As if the file turned into a link after the folder was listed.
-	if got, err := stage(r, nil, []target{{"swapped", true, false}}, []string{"swapped"}); err == nil {
+	if got, err := stage(r, nil, []target{{"swapped", true, false}}, []string{"swapped"}, io.Discard); err == nil {
 		t.Fatalf("staged %+v", got)
 	}
 }

@@ -16,7 +16,7 @@ Your history lives in a `.grove/` folder. Blobs, trees, commits and refs are lai
 
 ### Download a program
 
-Get the file for your system from the [releases page](https://github.com/Nishanth1812/Grove/releases). `<version>` is the release, such as `v0.2.0`.
+Get the file for your system from the [releases page](https://github.com/Nishanth1812/Grove/releases). `<version>` is the release, such as `v0.3.0`.
 
 | System | File |
 |---|---|
@@ -88,6 +88,7 @@ grove add .
 grove commit -m "Try an idea"
 
 grove checkout main
+grove merge --preview idea      # see what merging would do
 grove merge idea                # bring the idea back
 grove log
 grove undo                      # changed your mind? take the merge back

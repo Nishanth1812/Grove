@@ -30,6 +30,10 @@ type Switch struct {
 	// Keep, if set, is given a file that holds something of the user's own and
 	// is about to be written over or deleted. Without it Check refuses.
 	Keep func(path string, data []byte) error
+
+	// Unstored holds, by ID, contents to write that are not in the object store
+	// yet. Only a preview has any; Apply needs them all stored.
+	Unstored map[string][]byte
 }
 
 // PlanSwitch compares two lists of a commit's files. foldCase says that the
@@ -214,6 +218,11 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 	// Better to find a missing or damaged file now than halfway through.
 	return object.Each(len(s.Write), func(i int) error {
 		e := s.Write[i]
+		// The merge stores one that is not stored yet, unless a damaged file is
+		// already where it goes.
+		if _, ok := s.Unstored[e.ID]; ok && object.Unwritten(objectsDir, e.ID) {
+			return nil
+		}
 		typ, _, err := object.Stat(objectsDir, e.ID)
 		if err == nil && typ != object.TypeBlob {
 			err = fmt.Errorf("object %s is a %s, not a blob", e.ID, typ)

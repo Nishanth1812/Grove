@@ -25,7 +25,7 @@ func BaseName(found []string) string {
 // merged with each other, as Git does: starting from any one alone can bring
 // back what was since taken out. read and files give a commit and its files.
 // The same commits always give the same result.
-func Ancestor(objectsDir string, found []string, read func(id string) (object.Commit, error), files func(id string) ([]index.Entry, error)) ([]index.Entry, error) {
+func Ancestor(blobs Blobs, found []string, read func(id string) (object.Commit, error), files func(id string) ([]index.Entry, error)) ([]index.Entry, error) {
 	made := make(map[string]object.Commit) // stand for ancestors merged so far
 	history := func(id string) (object.Commit, error) {
 		if c, ok := made[id]; ok {
@@ -59,7 +59,7 @@ func Ancestor(objectsDir string, found []string, read func(id string) (object.Co
 			if err != nil {
 				return nil, err
 			}
-			res, err := Files(objectsDir, base, merged, next, Labels{
+			res, err := Files(blobs, base, merged, next, Labels{
 				Ours: "Temporary merge branch 1", Base: BaseName(below), Theirs: "Temporary merge branch 2",
 				Extra: 2 * depth, // longer markers, to tell them from the outer ones
 			})

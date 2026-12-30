@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,8 +14,16 @@ import (
 const logDateLayout = "Mon Jan 2 15:04:05 2006 -0700"
 
 func runLog(c *cli, args []string) error {
-	if len(args) > 1 {
-		return fmt.Errorf("usage: grove log [<rev>]")
+	asJSON := len(args) > 0 && args[0] == "--json"
+	if asJSON {
+		args = args[1:]
+	}
+	if len(args) == 1 && isHelpFlag(args[0]) {
+		return flag.ErrHelp
+	}
+	// No revision is empty or starts with a dash.
+	if len(args) > 1 || len(args) == 1 && (args[0] == "" || strings.HasPrefix(args[0], "-")) {
+		return fmt.Errorf("usage: grove log [--json] [<rev>]")
 	}
 	rev := "HEAD"
 	if len(args) == 1 {
@@ -43,6 +52,7 @@ func runLog(c *cli, args []string) error {
 	queue := []queued{{current, commit}}
 	seen := map[string]bool{current: true}
 	first := true
+	var reports []commitReport // gathered for --json, which is one list
 
 	for len(queue) > 0 {
 		next := 0
@@ -54,29 +64,14 @@ func runLog(c *cli, args []string) error {
 		current, commit := queue[next].id, queue[next].commit
 		queue = slices.Delete(queue, next, next+1)
 
-		if !first {
-			fmt.Fprintln(c.stdout)
-		}
-		first = false
-
-		fmt.Fprintf(c.stdout, "commit %s\n", current)
-		if len(commit.Parents) > 1 {
-			fmt.Fprint(c.stdout, "Merge:")
-			for _, p := range commit.Parents {
-				fmt.Fprintf(c.stdout, " %s", p[:7])
-			}
-			fmt.Fprintln(c.stdout)
-		}
-		fmt.Fprintf(c.stdout, "Author: %s <%s>\n", commit.Author.Name, commit.Author.Email)
-		fmt.Fprintf(c.stdout, "Date:   %s\n\n", commit.Author.When.Format(logDateLayout))
-
-		msg := strings.TrimSuffix(commit.Message, "\n")
-		for _, line := range strings.Split(msg, "\n") {
-			if line == "" {
+		if asJSON {
+			reports = append(reports, newCommitReport(current, commit))
+		} else {
+			if !first {
 				fmt.Fprintln(c.stdout)
-			} else {
-				fmt.Fprintf(c.stdout, "    %s\n", line)
 			}
+			first = false
+			printCommit(c, current, commit)
 		}
 
 		for _, p := range commit.Parents {
@@ -92,7 +87,32 @@ func runLog(c *cli, args []string) error {
 		}
 	}
 
+	if asJSON {
+		return writeJSON(c.stdout, reports)
+	}
 	return nil
+}
+
+func printCommit(c *cli, id string, commit object.Commit) {
+	fmt.Fprintf(c.stdout, "commit %s\n", id)
+	if len(commit.Parents) > 1 {
+		fmt.Fprint(c.stdout, "Merge:")
+		for _, p := range commit.Parents {
+			fmt.Fprintf(c.stdout, " %s", p[:7])
+		}
+		fmt.Fprintln(c.stdout)
+	}
+	fmt.Fprintf(c.stdout, "Author: %s <%s>\n", commit.Author.Name, commit.Author.Email)
+	fmt.Fprintf(c.stdout, "Date:   %s\n\n", commit.Author.When.Format(logDateLayout))
+
+	msg := strings.TrimSuffix(commit.Message, "\n")
+	for _, line := range strings.Split(msg, "\n") {
+		if line == "" {
+			fmt.Fprintln(c.stdout)
+		} else {
+			fmt.Fprintf(c.stdout, "    %s\n", line)
+		}
+	}
 }
 
 // readCommit loads and parses the commit stored under a full or short ID.

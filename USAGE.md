@@ -21,15 +21,15 @@ Run Grove from anywhere inside your project. `grove help` lists the commands, an
 | Everyday | What it does |
 |---|---|
 | `grove init [<directory>]` | Start a repository. |
-| `grove status [--short]` | Show what is staged, changed and untracked. |
+| `grove status [--short \| --json]` | Show what is staged, changed and untracked. |
 | `grove add <path>...` | Stage files or folders. Adding a deleted path stages the deletion. |
 | `grove rm --cached <path>...` | Stop tracking files. They stay on disk. |
 | `grove commit -m <message>` | Commit what is staged, and print the new commit's ID. |
-| `grove log [<rev>]` | Show history, newest first. |
+| `grove log [--json] [<rev>]` | Show history, newest first. |
 | `grove diff [--staged \| <commit> <commit>]` | Show changed lines. |
 | `grove branch [<name>]` | List branches, or create one. |
 | `grove checkout (<branch> \| <commit> \| -b <new-branch>)` | Switch branches. |
-| `grove merge (<branch> \| <commit> \| --abort)` | Bring another branch into this one, or give up on a merge. |
+| `grove merge ([--preview] (<branch> \| <commit>) \| --abort)` | Bring another branch into this one, see what that would do, or give up on a merge. |
 | `grove undo [--list]` | Reverse the last change, or list what can be reversed. |
 | `grove redo` | Reapply what you just undid. |
 | `grove version` | Show which version you have. |
@@ -68,6 +68,8 @@ build/
 - Ignoring only hides untracked files. A file you already staged stays tracked.
 - Save the file as UTF-8.
 
+`add` also warns, on stderr, about files that look as if they shouldn't be committed: ones named `.env` or `id_rsa` or ending in `.pem`, ones holding a private key, and ones over 50 MB. It's a warning only, and the file is staged; `grove rm --cached <file>` takes it off again. Each is mentioned when it's new or has changed. The list is short on purpose and misses plenty, `.env.local` among them, so keep using `.groveignore`.
+
 ## Comparing versions
 
 | Command | Shows |
@@ -96,7 +98,20 @@ A switch can be cut short by a crash, a full disk or, on Windows, a file another
 
 `grove merge <branch>` brings that branch into yours. If your branch has no commits of its own, it just moves forward. Otherwise Grove combines both sides, starting from the commit they share, and records a merge commit. A commit ID works in place of a branch name.
 
-It refuses to start, and changes nothing, if you have uncommitted changes, if one side has a file where the other has a folder of the same name, or if the two share no history.
+It refuses to start, and changes nothing, if you have uncommitted changes, if one side has a file where the other has a folder of the same name, or if the two share no history. A merge that would commit by itself also needs a name and email to commit with.
+
+### Looking before you merge
+
+`grove merge --preview <branch>` says what that merge would do, and writes nothing:
+
+```
+Would merge idea into main
+  modified:  app.go
+  new:       util.go
+  CONFLICT:  README.md (both modified)
+```
+
+It exits with `1` if the merge wouldn't go through cleanly, whether because of conflicts or because something of yours is in the way, such as an uncommitted change. The last line on stderr says which.
 
 ### When there are conflicts
 
@@ -169,10 +184,27 @@ Grove is predictable to drive from a script or an AI agent:
 
 - **It never waits for input.** No prompts, editor or pager, and no colour codes. Always pass `-m` to `commit`, except to finish a merge.
 - **Exit codes:** `0` means success. `1` means the command failed or refused, and that includes a merge that stopped on conflicts.
-- **Errors** go to stderr and start with `grove:`. Warnings go to stderr too.
+- **Errors** go to stderr and start with `grove:`. Many are followed by a line saying what to run next. Warnings go to stderr too.
 - **Read the state with `grove status --short`.** Its stdout matches `git status --porcelain` without rename detection. Notices about an unfinished merge or switch go to stderr. Paths are relative to the project's top folder, while paths you pass in are relative to the current folder.
 - **IDs:** `grove commit` prints the new commit's ID, and `grove rev-parse HEAD` prints the current one.
-- **There is no `--json` output yet.**
+- **Or read JSON.** `grove status --json` and `grove log --json` print one JSON value on stdout; see below.
+- **Try a merge first** with `grove merge --preview <branch>`, which changes nothing.
+
+`status --json` prints an object:
+
+```json
+{"branch":"main","head":"<commit ID>","merging":"","unfinished":"",
+ "files":[{"path":"app.go","staged":"M","unstaged":""}],
+ "untracked":[{"path":"notes.txt"}]}
+```
+
+- `branch` is `""` when `HEAD` is detached, and `head` is `""` before the first commit.
+- `merging` names what is being merged. `unfinished` is `merge`, `switch`, `undo` or `redo` when one was cut short.
+- `staged` and `unstaged` hold the two letters of `--short`, with `""` for no change.
+
+`log --json` prints a list, newest first, of `{"id", "parents", "author": {"name", "email", "date"}, "message"}`.
+
+A file name that isn't valid UTF-8 also gets `pathBytes`, its exact bytes in base64, because `path` then shows replacement characters. Other text that isn't UTF-8 shows them too. Later versions may add fields, so ignore ones you don't know.
 
 Set the identity through the environment, so nobody has to edit the config:
 
@@ -195,12 +227,11 @@ Before you act on someone's files:
 
 ## Roadmap
 
-Done: repositories, objects, trees, commits and history, branches, the staging area, status, switching, diff, merge, and undo.
+Done: repositories, objects, trees, commits and history, branches, the staging area, status, switching, diff, merge, undo, merge previews, warnings about likely secrets and very large files, and `--json` output.
 
 Planned:
 
 - **Packing** (`gc`, optional).
-- **Friendlier daily work:** `merge --preview`, warnings about likely secrets and very large files, and `--json` output.
 - **JSON-aware merge:** merging `.json` files key by key while keeping their formatting. This will differ from Git on purpose.
 
 ## Working on Grove
