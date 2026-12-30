@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/oplog"
+	"github.com/Nishanth1812/grove/internal/refs"
+	"github.com/Nishanth1812/grove/internal/repo"
 )
 
 type cli struct {
@@ -129,9 +131,28 @@ func (c *cli) run(args []string) int {
 
 	if err != nil {
 		fmt.Fprintf(c.stderr, "grove: %v\n", err)
+		if next := nextStep(err); next != "" {
+			fmt.Fprintln(c.stderr, next)
+		}
 		return 1
 	}
 	return 0
+}
+
+// nextStep says what to run about the errors that come from below the commands,
+// which do not know them. Commands put it in their own messages.
+func nextStep(err error) string {
+	switch {
+	case errors.Is(err, repo.ErrNotRepository):
+		return "grove init makes one here"
+	case errors.Is(err, refs.ErrNoCommits):
+		return "make the first one with grove add, then grove commit"
+	case errors.Is(err, refs.ErrUnknownRevision):
+		return "grove branch lists the branches, and grove log the commits"
+	case errors.Is(err, refs.ErrBranchExists):
+		return "grove branch lists the branches, and grove checkout switches to one"
+	}
+	return ""
 }
 
 func (c *cli) runHelp(args []string) error {

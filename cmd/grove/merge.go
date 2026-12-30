@@ -88,7 +88,7 @@ func runMerge(c *cli, args []string) error {
 	switch {
 	case args[0] == "--abort":
 		if !s.merging {
-			return errors.New("there is no merge to abort")
+			return errors.New("there is no merge to abort; grove status shows where things stand")
 		}
 		return abortMerge(c, r, s.merge)
 	case s.merging && s.pending != "":
@@ -156,7 +156,7 @@ func describeMerge(r *repo.Repo, head refs.Head, name string) (refs.Merge, []str
 
 	found, err := bases(r, m.Ours, m.Theirs)
 	if err == nil && len(found) == 0 {
-		err = fmt.Errorf("cannot merge: %s shares no history with HEAD", name)
+		err = fmt.Errorf("cannot merge: %s shares no history with HEAD; grove checkout %[1]s looks at it on its own", name)
 	}
 	return m, found, err
 }

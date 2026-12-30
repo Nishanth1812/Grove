@@ -82,7 +82,7 @@ func runAdd(c *cli, args []string) error {
 					return err
 				}
 				if rel = filepath.ToSlash(typed); !listed(rel) {
-					return fmt.Errorf("%s did not match any files", arg)
+					return fmt.Errorf("%s did not match any files; grove status lists what can be added", arg)
 				}
 			}
 		case info.IsDir():
