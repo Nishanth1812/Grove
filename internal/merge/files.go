@@ -22,10 +22,36 @@ type Result struct {
 	Conflicts []Conflict    // in path order
 }
 
+// Blobs is where a merge reads file contents and puts the ones it combines: the
+// object store in Dir. With Held not nil they are kept there instead, by ID, and
+// nothing is written.
+type Blobs struct {
+	Dir  string
+	Held map[string][]byte
+}
+
+func (b Blobs) read(id string) (object.Object, error) {
+	if data, ok := b.Held[id]; ok {
+		return object.Object{ID: id, Type: object.TypeBlob, Data: data}, nil
+	}
+	return object.Read(b.Dir, id)
+}
+
+func (b Blobs) write(data []byte) (string, error) {
+	if b.Held == nil {
+		return object.Write(b.Dir, object.TypeBlob, data)
+	}
+	id, err := object.Hash(object.TypeBlob, data)
+	if err == nil {
+		b.Held[id] = data
+	}
+	return id, err
+}
+
 // Files merges the files of ours and theirs, given those of their common
-// ancestor. The contents it combines are stored as blobs in objectsDir. It
-// changes nothing else, and the same commits always give the same result.
-func Files(objectsDir string, base, ours, theirs []index.Entry, labels Labels) (Result, error) {
+// ancestor. The contents it combines go into blobs. It changes nothing else, and
+// the same commits always give the same result.
+func Files(blobs Blobs, base, ours, theirs []index.Entry, labels Labels) (Result, error) {
 	byPath := func(entries []index.Entry) map[string]index.Entry {
 		m := make(map[string]index.Entry, len(entries))
 		for _, e := range entries {
@@ -90,7 +116,7 @@ func Files(objectsDir string, base, ours, theirs []index.Entry, labels Labels) (
 					if e.ID == "" {
 						continue // added on both sides: there is no older version
 					}
-					obj, err := object.Read(objectsDir, e.ID)
+					obj, err := blobs.read(e.ID)
 					if err == nil && obj.Type != object.TypeBlob {
 						err = fmt.Errorf("object %s is a %s, not a blob", e.ID, obj.Type)
 					}
@@ -105,7 +131,7 @@ func Files(objectsDir string, base, ours, theirs []index.Entry, labels Labels) (
 					break
 				}
 				data, unsettled := Lines(versions[0], versions[1], versions[2], labels)
-				id, err := object.Write(objectsDir, object.TypeBlob, data)
+				id, err := blobs.write(data)
 				if err != nil {
 					return Result{}, fmt.Errorf("%s: %w", path, err)
 				}

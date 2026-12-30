@@ -96,6 +96,9 @@ func capital(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
+// conflictWords says in words what each conflict code means.
+var conflictWords = map[string]string{"UU": "both modified", "AA": "both added", "DU": "deleted by us", "UD": "deleted by them"}
+
 // withConflicts shows each path in conflict under its code, as Git does.
 func withConflicts(st worktree.Status, conflicts []merge.Conflict) worktree.Status {
 	codes := make(map[string]string, len(conflicts))
@@ -132,11 +135,10 @@ func printStatus(c *cli, head refs.Head, st worktree.Status, conflicts []merge.C
 
 	unmerged := make(map[string]bool, len(conflicts))
 	if len(conflicts) > 0 {
-		words := map[string]string{"UU": "both modified:", "AA": "both added:", "DU": "deleted by us:", "UD": "deleted by them:"}
 		fmt.Fprint(c.stdout, "\nUnmerged paths:\n")
 		for _, k := range conflicts {
 			unmerged[k.Path] = true
-			fmt.Fprintf(c.stdout, "\t%-17s%s\n", words[k.Code], quotePath(k.Path, false))
+			fmt.Fprintf(c.stdout, "\t%-17s%s\n", conflictWords[k.Code]+":", quotePath(k.Path, false))
 		}
 	}
 	group := func(title string, side func(worktree.Change) byte) {

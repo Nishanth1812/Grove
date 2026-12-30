@@ -133,17 +133,23 @@ func (p pair) same(what string) {
 
 const poem = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
 
-func TestMergeMatchesGit(t *testing.T) {
-	t.Parallel()
+// cleanMerges are merges that Git settles by itself. main is nil where the
+// merge is a fast-forward.
+var cleanMerges = func() map[string]struct{ base, main, side map[string]string } {
 	first := strings.Replace(poem, "one", "ONE", 1)
 	last := strings.Replace(poem, "seven", "SEVEN", 1)
-	for name, c := range map[string]struct{ base, main, side map[string]string }{
+	return map[string]struct{ base, main, side map[string]string }{
 		"fast-forward":      {map[string]string{"f": poem, "gone": "g"}, nil, map[string]string{"f": first, "gone": "-", "d/new": "n"}},
 		"different files":   {map[string]string{"a": "a", "b": "b", "gone": "g"}, map[string]string{"a": "A"}, map[string]string{"b": "B", "gone": "-", "d/new": "n"}},
 		"different lines":   {map[string]string{"f": poem}, map[string]string{"f": first}, map[string]string{"f": last}},
 		"file to folder":    {map[string]string{"x": "x", "a": "a"}, map[string]string{"a": "A"}, map[string]string{"x": "-", "x/inside": "i"}},
 		"both the same way": {map[string]string{"f": poem, "a": "a"}, map[string]string{"f": first, "a": "A"}, map[string]string{"f": first}},
-	} {
+	}
+}()
+
+func TestMergeMatchesGit(t *testing.T) {
+	t.Parallel()
+	for name, c := range cleanMerges {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := sides(t, c.base, c.main, c.side)
@@ -164,13 +170,17 @@ func assertNoMerge(t *testing.T, e *testutil.Env) {
 	assertNoLock(t, e)
 }
 
+// Every kind of conflict, with one change that combines.
+var (
+	conflictBase = map[string]string{"same line": poem, "we delete": "d\n", "they delete": "e\n", "clean": poem, "bin": "a\x00"}
+	conflictMain = map[string]string{"same line": "mine\n" + poem, "we delete": "-", "they delete": "mine\n", "clean": "ONE\n" + poem, "added": "m\n", "bin": "b\x00"}
+	conflictSide = map[string]string{"same line": "theirs\n" + poem, "we delete": "theirs\n", "they delete": "-", "clean": poem + "eight\n", "added": "s\n", "bin": "c\x00"}
+)
+
 // conflicted is a merge that stops on every kind of conflict, with one change
 // that combines.
 func conflicted(t *testing.T) pair {
-	p := sides(t,
-		map[string]string{"same line": poem, "we delete": "d\n", "they delete": "e\n", "clean": poem, "bin": "a\x00"},
-		map[string]string{"same line": "mine\n" + poem, "we delete": "-", "they delete": "mine\n", "clean": "ONE\n" + poem, "added": "m\n", "bin": "b\x00"},
-		map[string]string{"same line": "theirs\n" + poem, "we delete": "theirs\n", "they delete": "-", "clean": poem + "eight\n", "added": "s\n", "bin": "c\x00"})
+	p := sides(t, conflictBase, conflictMain, conflictSide)
 	if res := p.grove.RunGrove("merge", "side"); res.ExitCode == 0 || !strings.Contains(res.Stdout, "CONFLICT") {
 		t.Fatalf("expected conflicts: %d %q %q", res.ExitCode, res.Stdout, res.Stderr)
 	}

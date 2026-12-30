@@ -1,0 +1,202 @@
+package main
+
+import (
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// everything is all that is on disk at dir, repository folders included, with
+// the time each file was last written.
+func everything(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			got[path] = "folder"
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		got[path] = fmt.Sprintf("%d %q", info.ModTime().UnixNano(), data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// listedAsGit is what a preview should have listed, worked out from how Git's
+// merge of the same came out. before is the commit it started from.
+func listedAsGit(p pair, before string, stopped bool) []string {
+	words := map[string]string{"UU": "both modified", "AA": "both added", "DU": "deleted by us", "UD": "deleted by them"}
+	kinds := map[byte]string{'M': "modified:", 'A': "new:", 'D': "deleted:"}
+	byPath := map[string]string{}
+	line := func(kind, path string) { byPath[path] = fmt.Sprintf("  %-11s%s", kind, quotePath(path, false)) }
+	if stopped {
+		for _, entry := range strings.Split(p.git.MustRunGit("status", "--porcelain", "--no-renames", "-z").Stdout, "\x00") {
+			if entry == "" {
+				continue
+			}
+			code, path := entry[:2], entry[3:]
+			if word := words[code]; word != "" {
+				line("CONFLICT:", path)
+				byPath[path] += " (" + word + ")"
+			} else {
+				line(kinds[code[0]], path)
+			}
+		}
+	} else {
+		fields := strings.Split(p.git.MustRunGit("diff", "--name-status", "--no-renames", "-z", before, "HEAD").Stdout, "\x00")
+		for i := 0; i+1 < len(fields); i += 2 {
+			line(kinds[fields[i][0]], fields[i+1])
+		}
+	}
+	var lines []string
+	for _, path := range slices.Sorted(maps.Keys(byPath)) {
+		lines = append(lines, byPath[path])
+	}
+	if len(lines) == 0 {
+		lines = []string{"  no files would change"}
+	}
+	return lines
+}
+
+// previewMatchesGit previews the merge of side into main, and compares what it
+// said with what Git then does.
+func previewMatchesGit(t *testing.T, p pair, header string) {
+	t.Helper()
+	before := strings.TrimSpace(p.git.MustRunGit("rev-parse", "HEAD").Stdout)
+	disk := everything(t, p.grove.Dir)
+	res := p.grove.RunGrove("merge", "--preview", "side")
+	if now := everything(t, p.grove.Dir); !maps.Equal(now, disk) {
+		t.Errorf("the preview changed the disk")
+	}
+	git := p.git.RunGit("merge", "side")
+	stopped := git.ExitCode != 0
+
+	got := strings.Split(strings.TrimSuffix(res.Stdout, "\n"), "\n")
+	want := append([]string{header}, listedAsGit(p, before, stopped)...)
+	if !slices.Equal(got, want) {
+		t.Errorf("preview:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if (res.ExitCode != 0) != stopped {
+		t.Errorf("exit = %d (%s), Git's merge stopped: %t", res.ExitCode, res.Stderr, stopped)
+	}
+	if stopped && !strings.Contains(res.Stderr, "would stop") {
+		t.Errorf("stderr = %q", res.Stderr)
+	}
+}
+
+func TestMergePreviewMatchesGit(t *testing.T) {
+	t.Parallel()
+	for name, c := range cleanMerges {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			header := "Would merge side into main"
+			if c.main == nil {
+				header = "Would fast-forward main to side"
+			}
+			previewMatchesGit(t, sides(t, c.base, c.main, c.side), header)
+		})
+	}
+	t.Run("conflicts", func(t *testing.T) {
+		t.Parallel()
+		previewMatchesGit(t, sides(t, conflictBase, conflictMain, conflictSide), "Would merge side into main")
+	})
+	// Two common ancestors that disagree, so the starting point of the merge is
+	// itself worked out, from contents that are stored nowhere.
+	t.Run("two ancestors", func(t *testing.T) {
+		t.Parallel()
+		p := sides(t, map[string]string{"f": poem}, map[string]string{"f": "mine\n" + poem}, map[string]string{"f": "theirs\n" + poem})
+		p.run("branch", "old")
+		cross := func(on, other, resolved, second string) {
+			p.run("checkout", on)
+			p.grove.RunGrove("merge", other)
+			p.git.RunGit("merge", other)
+			p.write("f", resolved)
+			p.commitAt(second, "resolved on "+on)
+		}
+		cross("main", "side", "X\n"+poem, "04")
+		cross("side", "old", "Y\n"+poem, "05")
+		p.run("checkout", "main")
+		if got := len(strings.Fields(p.git.MustRunGit("merge-base", "--all", "main", "side").Stdout)); got != 2 {
+			t.Fatalf("this history has %d common ancestors, want 2", got)
+		}
+		previewMatchesGit(t, p, "Would merge side into main")
+	})
+}
+
+func TestMergePreviewSaysWhatWouldStopIt(t *testing.T) {
+	t.Parallel()
+	change := map[string]string{"f": "F\n"}
+	for name, c := range map[string]struct {
+		prepare func(p pair)
+		want    string // in stderr
+	}{
+		"uncommitted change":   {func(p pair) { p.write("a", "edited\n") }, "a changed and not committed"},
+		"staged change":        {func(p pair) { p.write("a", "edited\n"); p.add("a") }, "a changed and not committed"},
+		"untracked in the way": {func(p pair) { p.write("new", "mine\n") }, "new has changes or is untracked"},
+		"unfinished switch": {func(p pair) {
+			p.grove.WriteFile(".grove/CHECKOUT", []byte(output(p.grove, "rev-parse", "side")+"\n"))
+		}, "unfinished"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := sides(t, map[string]string{"a": "a\n", "f": "f\n"}, nil, map[string]string{"f": change["f"], "new": "n\n"})
+			c.prepare(p)
+			disk := everything(t, p.grove.Dir)
+			res := p.grove.RunGrove("merge", "--preview", "side")
+			if res.ExitCode == 0 || !strings.Contains(res.Stderr, c.want) {
+				t.Errorf("exit = %d, stderr = %q, want %q", res.ExitCode, res.Stderr, c.want)
+			}
+			if !strings.Contains(res.Stdout, "  modified:  f\n") {
+				t.Errorf("it does not list what would change: %q", res.Stdout)
+			}
+			if now := everything(t, p.grove.Dir); !maps.Equal(now, disk) {
+				t.Errorf("the preview changed the disk")
+			}
+		})
+	}
+}
+
+func TestMergePreviewOfNothingAndMistakes(t *testing.T) {
+	t.Parallel()
+	p := sides(t, map[string]string{"a": "a\n"}, map[string]string{"a": "A\n"}, map[string]string{"a": "A\n"})
+	if got := output(p.grove, "merge", "--preview", "side"); got != "Would merge side into main\n  no files would change" {
+		t.Errorf("same change on both sides: %q", got)
+	}
+	// It only reads, so another command holding the lock does not matter.
+	p.grove.WriteFile(".grove/lock", nil)
+	if got := output(p.grove, "merge", "--preview", "main"); got != "Already up to date." {
+		t.Errorf("already merged: %q", got)
+	}
+	for _, args := range [][]string{
+		{"merge", "--preview"},
+		{"merge", "--preview", ""},
+		{"merge", "--preview", "--abort"},
+		{"merge", "--preview", "side", "main"},
+		{"merge", "side", "--preview"},
+		{"merge", "--preview", "nothing"},
+	} {
+		if res := p.grove.RunGrove(args...); res.ExitCode == 0 || res.Stdout != "" {
+			t.Errorf("grove %q: exit=%d stdout=%q", args, res.ExitCode, res.Stdout)
+		}
+	}
+	empty := initEnv(t)
+	if res := empty.RunGrove("merge", "--preview", "main"); res.ExitCode == 0 {
+		t.Error("a preview before the first commit worked")
+	}
+}

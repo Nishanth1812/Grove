@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	mergeUsage     = "usage: grove merge (<branch> | <commit> | --abort)"
+	mergeUsage     = "usage: grove merge ([--preview] (<branch> | <commit>) | --abort)"
 	mergeBaseUsage = "usage: grove merge-base <commit> <commit>"
 )
 
@@ -51,12 +51,19 @@ func bases(r *repo.Repo, a, b string) ([]string, error) {
 }
 
 func runMerge(c *cli, args []string) error {
-	if len(args) != 1 || args[0] == "" || (strings.HasPrefix(args[0], "-") && args[0] != "--abort") {
+	preview := len(args) == 2 && args[0] == "--preview"
+	if preview {
+		args = args[1:]
+	}
+	if len(args) != 1 || args[0] == "" || (strings.HasPrefix(args[0], "-") && (preview || args[0] != "--abort")) {
 		return errors.New(mergeUsage)
 	}
 	r, err := repo.Open(c.cwd)
 	if err != nil {
 		return err
+	}
+	if preview {
+		return previewMerge(c, r, args[0])
 	}
 	unlock, err := r.Lock()
 	if err != nil {
@@ -95,55 +102,20 @@ func runMerge(c *cli, args []string) error {
 }
 
 func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
-	if head.ID == "" {
-		return errors.New("cannot merge before the first commit; use grove checkout")
-	}
-	target, err := findTarget(r, name)
+	m, found, err := describeMerge(r, head, name)
 	if err != nil {
 		return err
 	}
-	m := refs.Merge{Theirs: target.ID, Ours: head.ID, Name: name, Message: "Merge commit '" + name + "'"}
-	if target.Branch != "" {
-		m.Name, m.Message = target.Branch, "Merge branch '"+target.Branch+"'"
-	}
-	// Git does not say "into" for the branches projects start with.
-	switch head.Branch {
-	case "main", "master":
-	case "":
-		m.Message += " into HEAD"
-	default:
-		m.Message += " into " + head.Branch
-	}
-
-	found, err := bases(r, m.Ours, m.Theirs)
-	if err != nil {
-		return err
-	}
-	switch {
-	case len(found) == 0:
-		return fmt.Errorf("cannot merge: %s shares no history with HEAD", name)
-	case found[0] == m.Theirs:
+	if found[0] == m.Theirs {
 		fmt.Fprintln(c.stdout, "Already up to date.")
 		return nil
 	}
-
-	ours, res, err := planMerge(r, m, found)
+	ours, res, err := planMerge(r, m, found, nil)
 	if err != nil {
 		return err
 	}
-	staged, err := loadIndex(r)
+	s, staged, err := mergeSwitch(c, r, ours, res, nil)
 	if err != nil {
-		return err
-	}
-	if err := clean(c, r, "merge", ours, staged); err != nil {
-		return err
-	}
-	foldCase := worktree.FoldsCase(r.GroveDir)
-	s, err := worktree.PlanSwitch(ours, res.Folder, foldCase)
-	if err != nil {
-		return err
-	}
-	if err := s.Check(r.WorkTree, r.Path("objects"), ours, foldCase); err != nil {
 		return err
 	}
 	// The order matters: with a merge recorded and no switch pending, the files
@@ -158,6 +130,55 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 	return finishMerge(c, r, head, m, found, s, res, staged)
 }
 
+// describeMerge looks up what merging name into head means: the record it would
+// leave and the common ancestors of the two. It writes nothing.
+func describeMerge(r *repo.Repo, head refs.Head, name string) (refs.Merge, []string, error) {
+	var m refs.Merge
+	if head.ID == "" {
+		return m, nil, errors.New("cannot merge before the first commit; use grove checkout")
+	}
+	target, err := findTarget(r, name)
+	if err != nil {
+		return m, nil, err
+	}
+	m = refs.Merge{Theirs: target.ID, Ours: head.ID, Name: name, Message: "Merge commit '" + name + "'"}
+	if target.Branch != "" {
+		m.Name, m.Message = target.Branch, "Merge branch '"+target.Branch+"'"
+	}
+	// Git does not say "into" for the branches projects start with.
+	switch head.Branch {
+	case "main", "master":
+	case "":
+		m.Message += " into HEAD"
+	default:
+		m.Message += " into " + head.Branch
+	}
+
+	found, err := bases(r, m.Ours, m.Theirs)
+	if err == nil && len(found) == 0 {
+		err = fmt.Errorf("cannot merge: %s shares no history with HEAD", name)
+	}
+	return m, found, err
+}
+
+// mergeSwitch works out the files a merge would write, and makes the checks it
+// has to pass before anything is written. unstored holds the contents that are
+// not in the object store.
+func mergeSwitch(c *cli, r *repo.Repo, ours []index.Entry, res merge.Result, unstored map[string][]byte) (s worktree.Switch, staged []index.Entry, err error) {
+	if staged, err = loadIndex(r); err != nil {
+		return s, nil, err
+	}
+	if err := clean(c, r, "merge", ours, staged); err != nil {
+		return s, nil, err
+	}
+	foldCase := worktree.FoldsCase(r.GroveDir)
+	if s, err = worktree.PlanSwitch(ours, res.Folder, foldCase); err != nil {
+		return s, nil, err
+	}
+	s.Unstored = unstored
+	return s, staged, s.Check(r.WorkTree, r.Path("objects"), ours, foldCase)
+}
+
 // mergeBases finds again the common ancestors that a recorded merge started
 // from.
 func mergeBases(r *repo.Repo, m refs.Merge) ([]string, error) {
@@ -169,9 +190,11 @@ func mergeBases(r *repo.Repo, m refs.Merge) ([]string, error) {
 }
 
 // planMerge works out what a merge comes to. It reads only the commits, so it
-// gives the same answer however far the merge got.
-func planMerge(r *repo.Repo, m refs.Merge, found []string) (ours []index.Entry, res merge.Result, err error) {
-	base, err := merge.Ancestor(r.Path("objects"), found,
+// gives the same answer however far the merge got. The contents it combines are
+// stored, or kept in held if that is not nil.
+func planMerge(r *repo.Repo, m refs.Merge, found []string, held map[string][]byte) (ours []index.Entry, res merge.Result, err error) {
+	blobs := merge.Blobs{Dir: r.Path("objects"), Held: held}
+	base, err := merge.Ancestor(blobs, found,
 		func(id string) (object.Commit, error) { return readCommit(r, id) },
 		func(id string) ([]index.Entry, error) { return commitFiles(r, id) })
 	if err != nil {
@@ -184,7 +207,7 @@ func planMerge(r *repo.Repo, m refs.Merge, found []string) (ours []index.Entry, 
 	if err != nil {
 		return nil, res, err
 	}
-	res, err = merge.Files(r.Path("objects"), base, ours, theirs,
+	res, err = merge.Files(blobs, base, ours, theirs,
 		merge.Labels{Ours: "HEAD", Base: merge.BaseName(found), Theirs: m.Name})
 	return ours, res, err
 }
@@ -298,7 +321,7 @@ func resumeMerge(c *cli, r *repo.Repo, s state, name string) error {
 	if err != nil {
 		return err
 	}
-	ours, res, err := planMerge(r, s.merge, found)
+	ours, res, err := planMerge(r, s.merge, found, nil)
 	if err != nil {
 		return err
 	}
@@ -332,7 +355,7 @@ func abortMerge(c *cli, r *repo.Repo, m refs.Merge) error {
 	var res merge.Result
 	found, planErr := mergeBases(r, m)
 	if planErr == nil {
-		_, res, planErr = planMerge(r, m, found)
+		_, res, planErr = planMerge(r, m, found, nil)
 	}
 	from := res.Folder
 	if planErr != nil {
