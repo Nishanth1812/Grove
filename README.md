@@ -94,6 +94,10 @@ grove log
 grove undo                      # changed your mind? take the merge back
 ```
 
+## Where Grove differs from Git
+
+When both sides changed a `.json` file, `grove merge` combines it key by key, so two people adding different keys to the same object don't conflict. [Details](USAGE.md#json-files).
+
 ## What Grove can't do yet
 
 - **Work with other computers.** There is no clone, push, pull or fetch.
