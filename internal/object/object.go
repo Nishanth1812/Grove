@@ -289,6 +289,38 @@ func Resolve(objectsDir, id string) (string, error) {
 	return match, nil
 }
 
+// decompressor is what reading one compressed object takes. Setting it up costs
+// much for a small object, so it is kept for the next.
+type decompressor struct {
+	file *bufio.Reader // over the object file
+	zip  io.ReadCloser
+	out  *bufio.Reader // over zip
+}
+
+var decompressors sync.Pool
+
+// newDecompressor gives one that is reading f, to be put back once nothing reads
+// from it. One that cannot start on f is dropped.
+func newDecompressor(f io.Reader) (*decompressor, error) {
+	d, ok := decompressors.Get().(*decompressor)
+	if !ok {
+		d = &decompressor{file: bufio.NewReader(f)}
+		zr, err := zlib.NewReader(d.file)
+		if err != nil {
+			return nil, err
+		}
+		d.zip, d.out = zr, bufio.NewReader(zr)
+		return d, nil
+	}
+	// Reset clears all that was left of the last object, an error included.
+	d.file.Reset(f)
+	if err := d.zip.(zlib.Resetter).Reset(d.file, nil); err != nil {
+		return nil, err
+	}
+	d.out.Reset(d.zip)
+	return d, nil
+}
+
 // stream is an object being decompressed, positioned after its header.
 type stream struct {
 	id    string
@@ -323,15 +355,14 @@ func open(objectsDir, id string) (stream, error) {
 		f.Close()
 		return stream{}, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
-	zr, err := zlib.NewReader(f)
+	d, err := newDecompressor(f)
 	if err != nil {
 		f.Close()
 		return stream{}, fmt.Errorf("%w: decompress %s: %v", ErrCorrupt, fullID, err)
 	}
-	done := func() { zr.Close(); f.Close() }
+	done := func() { f.Close(); decompressors.Put(d) } // to be called once
 
-	br := bufio.NewReader(zr)
-	header, err := br.ReadSlice(0)
+	header, err := d.out.ReadSlice(0)
 	if err != nil {
 		done()
 		return stream{}, fmt.Errorf("%w: %s: no header: %v", ErrCorrupt, fullID, err)
@@ -342,7 +373,7 @@ func open(objectsDir, id string) (stream, error) {
 		return stream{}, fmt.Errorf("%w: %s: %v", ErrCorrupt, fullID, err)
 	}
 	// size+1 wraps round for the largest int; no real object is that big.
-	return stream{fullID, typ, size, io.LimitReader(br, int64(size)+1), done}, nil
+	return stream{fullID, typ, size, io.LimitReader(d.out, int64(size)+1), done}, nil
 }
 
 // verify compares what was read against the header and the object's name.
