@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"compress/zlib"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -327,4 +329,56 @@ func TestStatChecksALargeObjectWithoutHoldingIt(t *testing.T) {
 	if n := after.TotalAlloc - before.TotalAlloc; n > 4<<20 {
 		t.Fatalf("allocated %d MB", n>>20)
 	}
+}
+
+// The zlib state is kept from one object to the next, so nothing of one, or of
+// its failure, may reach another, however many are read and written at once.
+func TestObjectsAfterDamagedOnes(t *testing.T) {
+	dir := t.TempDir()
+	deflate := func(data []byte) []byte {
+		var buf bytes.Buffer
+		zw := zlib.NewWriter(&buf)
+		zw.Write(data)
+		zw.Close()
+		return buf.Bytes()
+	}
+	whole := deflate(append([]byte("blob 100000\x00"), bytes.Repeat([]byte("grove "), 100000)...))
+	damaged := []string{strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)}
+	for i, stored := range [][]byte{[]byte("not zlib"), whole[:len(whole)/2], deflate(bytes.Repeat([]byte("x"), 9000)), whole} {
+		os.MkdirAll(filepath.Join(dir, damaged[i][:2]), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, damaged[i][:2], damaged[i][2:]), stored, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for n := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 40 {
+				if _, err := object.Read(dir, damaged[(n+i)%len(damaged)]); !errors.Is(err, object.ErrCorrupt) {
+					t.Errorf("damaged object: %v", err)
+				}
+				// Short and long, random enough not to compress away.
+				data := []byte(strings.Repeat(fmt.Sprintf("%d %d;", n, i), 1+(n*i)%5000))
+				id, err := object.Write(dir, object.TypeBlob, data)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				got, err := object.Read(dir, id)
+				if err != nil || !bytes.Equal(got.Data, data) {
+					t.Errorf("read back %d bytes: %v", len(data), err)
+				}
+				if typ, size, err := object.Stat(dir, id); err != nil || typ != object.TypeBlob || size != len(data) {
+					t.Errorf("stat: %v %d %v", typ, size, err)
+				}
+				stored, err := os.ReadFile(filepath.Join(dir, id[:2], id[2:]))
+				if raw, _ := object.Marshal(object.TypeBlob, data); err != nil || !bytes.Equal(stored, deflate(raw)) {
+					t.Errorf("stored bytes differ from a fresh compression: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

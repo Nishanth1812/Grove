@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Nishanth1812/grove/internal/repo"
 )
@@ -141,8 +142,6 @@ func realDir(dir string) error {
 	return nil
 }
 
-// Write compresses and atomically stores an object under objectsDir/xx/yyyy...
-// If an object with the same ID already exists, Write skips writing it again.
 // Unwritten reports whether nothing is stored under the full ID id, or only the
 // empty file a crash can leave, so that Write would store it.
 func Unwritten(objectsDir, id string) bool {
@@ -150,6 +149,12 @@ func Unwritten(objectsDir, id string) bool {
 	return errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular() && info.Size() == 0
 }
 
+// Setting up a compressor costs far more than most objects, so they are kept.
+// Reset clears all of one, an earlier error included.
+var compressors = sync.Pool{New: func() any { return zlib.NewWriter(io.Discard) }}
+
+// Write compresses and atomically stores an object under objectsDir/xx/yyyy...
+// If an object with the same ID already exists, Write skips writing it again.
 func Write(objectsDir string, objType Type, data []byte) (string, error) {
 	id, err := Hash(objType, data)
 	if err != nil {
@@ -188,7 +193,9 @@ func Write(objectsDir string, objType Type, data []byte) (string, error) {
 		}
 	}()
 
-	zw := zlib.NewWriter(tmp)
+	zw := compressors.Get().(*zlib.Writer)
+	defer compressors.Put(zw)
+	zw.Reset(tmp)
 	if _, err := zw.Write(formatHeader(objType, len(data))); err != nil {
 		_ = zw.Close()
 		_ = tmp.Close()
