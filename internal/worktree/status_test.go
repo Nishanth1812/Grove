@@ -83,6 +83,12 @@ func TestCompareThreeSnapshots(t *testing.T) {
 	if len(st.Untracked) != 0 {
 		t.Fatalf("untracked: %v", st.Untracked)
 	}
+	// Lists handed over out of order give the same answer.
+	slices.Reverse(committed)
+	slices.Reverse(staged)
+	if got := compare(t, top, committed, staged, "").Changes; !slices.Equal(got, want) {
+		t.Fatalf("reversed lists: %+v", got)
+	}
 }
 
 func TestCompareUntrackedFoldersAndIgnoredFiles(t *testing.T) {
