@@ -216,6 +216,46 @@ func TestWriteTreeOnAnEarlierTree(t *testing.T) {
 	refused("new blob damaged", base, "b/c")
 }
 
+// A folder whose tree is the same as before holds all it did, so the earlier
+// tree of it is not read.
+func TestWriteTreeDoesNotReadUnchangedFolders(t *testing.T) {
+	objects := t.TempDir()
+	kept, err := object.Write(objects, object.TypeBlob, []byte("kept\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := object.Write(objects, object.TypeBlob, []byte("other\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, err := index.WriteTree(objects, []index.Entry{{Mode: object.ModeFile, ID: kept, Path: "e"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := []index.Entry{{Mode: object.ModeFile, ID: other, Path: "a"}, {Mode: object.ModeFile, ID: kept, Path: "d/e"}}
+	base, err := index.WriteTree(objects, entries, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{folder, kept} {
+		file := filepath.Join(objects, id[:2], id[2:])
+		if err := os.Chmod(file, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("not zlib"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// "a" changes, "d" does not.
+	entries[0].ID, err = object.Write(objects, object.TypeBlob, []byte("changed\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.WriteTree(objects, entries, base); err != nil {
+		t.Fatalf("an unchanged folder was read: %v", err)
+	}
+}
+
 func TestReadRefusesALinkedList(t *testing.T) {
 	secret := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(secret, []byte("hunter2\n"), 0o644); err != nil {

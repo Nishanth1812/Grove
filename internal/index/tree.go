@@ -18,7 +18,8 @@ func ReadTree(objectsDir, treeID string) ([]Entry, error) {
 	return entries, nil
 }
 
-func readTree(objectsDir, treeID, prefix string) ([]Entry, error) {
+// readChildren returns what one tree lists.
+func readChildren(objectsDir, treeID string) ([]object.TreeEntry, error) {
 	obj, err := object.Read(objectsDir, treeID)
 	if err != nil {
 		return nil, err
@@ -29,6 +30,14 @@ func readTree(objectsDir, treeID, prefix string) ([]Entry, error) {
 	children, err := object.DecodeTree(obj.Data)
 	if err != nil {
 		return nil, fmt.Errorf("tree %s: %w", treeID, err)
+	}
+	return children, nil
+}
+
+func readTree(objectsDir, treeID, prefix string) ([]Entry, error) {
+	children, err := readChildren(objectsDir, treeID)
+	if err != nil {
+		return nil, err
 	}
 
 	var entries []Entry
@@ -51,14 +60,7 @@ func readTree(objectsDir, treeID, prefix string) ([]Entry, error) {
 // base is the tree being built on, or "" for none. A blob it holds was checked
 // when that was committed, so it is only looked for and not read again.
 func WriteTree(objectsDir string, entries []Entry, base string) (string, error) {
-	held := make(map[string]bool)
-	if base != "" {
-		// A tree that cannot be read holds nothing, so everything is read.
-		old, _ := readTree(objectsDir, base, "")
-		for _, e := range old {
-			held[e.ID] = true
-		}
-	}
+	held := heldBlobs(objectsDir, entries, base)
 	// The list is untrusted: every blob must be there, intact and a blob.
 	err := object.Each(len(entries), func(i int) error {
 		e := entries[i]
@@ -77,10 +79,57 @@ func WriteTree(objectsDir string, entries []Entry, base string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	return writeTree(objectsDir, entries, "")
+	return buildTree(entries, "", func(_ string, data []byte) (string, error) {
+		return object.Write(objectsDir, object.TypeTree, data)
+	})
 }
 
-func writeTree(objectsDir string, entries []Entry, prefix string) (string, error) {
+// heldBlobs returns blobs among entries that the tree base is known to hold. A
+// folder whose tree would be the same as in base holds all it did and is not
+// read, so only changed folders cost anything. A blob missed here, or under a
+// tree that cannot be read, is read in full by the caller.
+func heldBlobs(objectsDir string, entries []Entry, base string) map[string]bool {
+	held := make(map[string]bool)
+	if base == "" {
+		return held
+	}
+	folders := make(map[string]string) // the tree of each listed folder, by "a/b/"
+	_, err := buildTree(entries, "", func(prefix string, data []byte) (string, error) {
+		id, err := object.Hash(object.TypeTree, data)
+		folders[prefix] = id
+		return id, err
+	})
+	if err != nil {
+		return held // writing the trees will report it
+	}
+	var look func(treeID, prefix string)
+	look = func(treeID, prefix string) {
+		if folders[prefix] == treeID {
+			i, _ := slices.BinarySearchFunc(entries, prefix, func(e Entry, p string) int { return strings.Compare(e.Path, p) })
+			for ; i < len(entries) && strings.HasPrefix(entries[i].Path, prefix); i++ {
+				held[entries[i].ID] = true
+			}
+			return
+		}
+		children, err := readChildren(objectsDir, treeID)
+		if err != nil {
+			return
+		}
+		for _, c := range children {
+			if c.Mode != object.ModeDir {
+				held[c.ID] = true
+			} else if sub := prefix + c.Name + "/"; folders[sub] != "" {
+				look(c.ID, sub)
+			}
+		}
+	}
+	look(base, "")
+	return held
+}
+
+// buildTree encodes the trees for the entries under prefix, deepest first, and
+// hands each to store, which returns its ID.
+func buildTree(entries []Entry, prefix string, store func(prefix string, data []byte) (string, error)) (string, error) {
 	var children []object.TreeEntry
 	for i := 0; i < len(entries); {
 		e := entries[i]
@@ -97,7 +146,7 @@ func writeTree(objectsDir string, entries []Entry, prefix string) (string, error
 		for end < len(entries) && strings.HasPrefix(entries[end].Path, sub) {
 			end++
 		}
-		id, err := writeTree(objectsDir, entries[i:end], sub)
+		id, err := buildTree(entries[i:end], sub, store)
 		if err != nil {
 			return "", err
 		}
@@ -109,5 +158,5 @@ func writeTree(objectsDir string, entries []Entry, prefix string) (string, error
 	if err != nil {
 		return "", err
 	}
-	return object.Write(objectsDir, object.TypeTree, data)
+	return store(prefix, data)
 }
