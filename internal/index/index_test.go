@@ -299,3 +299,28 @@ func TestReadForgetsTimesThatAreNotOlderThanTheList(t *testing.T) {
 		t.Fatalf("size lost: %+v", got[1])
 	}
 }
+
+// Trees are read several at a time, but the error is the one met first in the
+// order of names: here deep in the first folder, not in the second.
+func TestReadTreeReportsTheFirstBrokenFolder(t *testing.T) {
+	objects := t.TempDir()
+	store := func(children ...object.TreeEntry) string {
+		data, err := object.EncodeTree(children)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := object.Write(objects, object.TypeTree, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	deep, shallow := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	first := store(object.TreeEntry{Mode: object.ModeDir, Name: "sub", ID: deep})
+	root := store(object.TreeEntry{Mode: object.ModeDir, Name: "a", ID: first}, object.TreeEntry{Mode: object.ModeDir, Name: "b", ID: shallow})
+	for range 20 {
+		if _, err := index.ReadTree(objects, root); err == nil || !strings.Contains(err.Error(), deep) {
+			t.Fatalf("err = %v, want the tree %s", err, deep)
+		}
+	}
+}

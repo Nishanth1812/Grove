@@ -10,7 +10,11 @@ import (
 
 // ReadTree lists every file in a tree and its subtrees, in path order.
 func ReadTree(objectsDir, treeID string) ([]Entry, error) {
-	entries, err := readTree(objectsDir, treeID, "")
+	children, err := readChildren(objectsDir, treeID)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := readTree(objectsDir, children, "")
 	if err != nil {
 		return nil, err
 	}
@@ -34,19 +38,35 @@ func readChildren(objectsDir, treeID string) ([]object.TreeEntry, error) {
 	return children, nil
 }
 
-func readTree(objectsDir, treeID, prefix string) ([]Entry, error) {
-	children, err := readChildren(objectsDir, treeID)
-	if err != nil {
-		return nil, err
+// readTree lists every file among children, the entries of the tree at prefix.
+func readTree(objectsDir string, children []object.TreeEntry, prefix string) ([]Entry, error) {
+	// The trees of the folders here are read several at a time, and their errors
+	// kept until each is reached, so that the first in order is reported.
+	var folders []object.TreeEntry
+	for _, c := range children {
+		if c.Mode == object.ModeDir {
+			folders = append(folders, c)
+		}
 	}
+	below := make([][]object.TreeEntry, len(folders))
+	errs := make([]error, len(folders))
+	_ = object.Each(len(folders), func(i int) error {
+		below[i], errs[i] = readChildren(objectsDir, folders[i].ID)
+		return nil
+	})
 
 	var entries []Entry
+	next := 0 // of the folders
 	for _, c := range children {
 		if c.Mode != object.ModeDir {
 			entries = append(entries, Entry{Mode: c.Mode, ID: c.ID, Path: prefix + c.Name})
 			continue
 		}
-		inside, err := readTree(objectsDir, c.ID, prefix+c.Name+"/")
+		if errs[next] != nil {
+			return nil, errs[next]
+		}
+		inside, err := readTree(objectsDir, below[next], prefix+c.Name+"/")
+		next++
 		if err != nil {
 			return nil, err
 		}
