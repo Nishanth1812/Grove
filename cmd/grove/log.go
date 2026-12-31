@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -53,6 +55,11 @@ func runLog(c *cli, args []string) error {
 	seen := map[string]bool{current: true}
 	first := true
 	var reports []commitReport // gathered for --json, which is one list
+	// A write for each line is most of the time of a long log. The newest commit
+	// is shown at once, and the rest before this returns, so before any error.
+	// Failing to write is no failure, as for other commands: a pager was closed.
+	out := bufio.NewWriter(c.stdout)
+	defer func() { _ = out.Flush() }()
 
 	for len(queue) > 0 {
 		next := 0
@@ -68,10 +75,13 @@ func runLog(c *cli, args []string) error {
 			reports = append(reports, newCommitReport(current, commit))
 		} else {
 			if !first {
-				fmt.Fprintln(c.stdout)
+				fmt.Fprintln(out)
 			}
-			first = false
-			printCommit(c, current, commit)
+			printCommit(out, current, commit)
+			if first {
+				first = false
+				_ = out.Flush()
+			}
 		}
 
 		for _, p := range commit.Parents {
@@ -93,24 +103,24 @@ func runLog(c *cli, args []string) error {
 	return nil
 }
 
-func printCommit(c *cli, id string, commit object.Commit) {
-	fmt.Fprintf(c.stdout, "commit %s\n", id)
+func printCommit(w io.Writer, id string, commit object.Commit) {
+	fmt.Fprintf(w, "commit %s\n", id)
 	if len(commit.Parents) > 1 {
-		fmt.Fprint(c.stdout, "Merge:")
+		fmt.Fprint(w, "Merge:")
 		for _, p := range commit.Parents {
-			fmt.Fprintf(c.stdout, " %s", p[:7])
+			fmt.Fprintf(w, " %s", p[:7])
 		}
-		fmt.Fprintln(c.stdout)
+		fmt.Fprintln(w)
 	}
-	fmt.Fprintf(c.stdout, "Author: %s <%s>\n", commit.Author.Name, commit.Author.Email)
-	fmt.Fprintf(c.stdout, "Date:   %s\n\n", commit.Author.When.Format(logDateLayout))
+	fmt.Fprintf(w, "Author: %s <%s>\n", commit.Author.Name, commit.Author.Email)
+	fmt.Fprintf(w, "Date:   %s\n\n", commit.Author.When.Format(logDateLayout))
 
 	msg := strings.TrimSuffix(commit.Message, "\n")
 	for _, line := range strings.Split(msg, "\n") {
 		if line == "" {
-			fmt.Fprintln(c.stdout)
+			fmt.Fprintln(w)
 		} else {
-			fmt.Fprintf(c.stdout, "    %s\n", line)
+			fmt.Fprintf(w, "    %s\n", line)
 		}
 	}
 }
