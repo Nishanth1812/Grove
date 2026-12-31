@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/object"
 	"github.com/Nishanth1812/grove/internal/repo"
 	"github.com/Nishanth1812/grove/internal/testutil"
 )
@@ -885,4 +886,68 @@ func TestAddOfAFolderThatChangedCaseDropsWhatLeftIt(t *testing.T) {
 	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "Foo/other.txt Foo/stays.txt" {
 		t.Fatalf("staged %q", got)
 	}
+}
+
+// add goes by size and time, as status does, so an unchanged file is not read
+// again. What it cannot go by is read.
+func TestAddReadsOnlyWhatMayHaveChanged(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	file := filepath.Join(env.Dir, "a.txt")
+	then := time.Now().Add(-time.Hour)
+	write := func(content string, at time.Time) {
+		t.Helper()
+		env.WriteFile("a.txt", []byte(content))
+		if err := os.Chtimes(file, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func(want, when string) {
+		t.Helper()
+		env.MustRunGrove("add", "a.txt")
+		id, err := object.Hash(object.TypeBlob, []byte(want))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := output(env, "ls-files", "--stage"); !strings.Contains(got, id) {
+			t.Errorf("%s: staged %q, want the blob of %q", when, got, want)
+		}
+	}
+	write("alpha\n", then)
+	add("alpha\n", "first add")
+
+	// Changing content but neither size nor time shows that it is not read.
+	write("ALPHA\n", then)
+	add("alpha\n", "same size and time")
+	write("Alpha\n", then.Add(time.Second))
+	add("Alpha\n", "same size, another time")
+	write("alphabet\n", then.Add(time.Second))
+	add("alphabet\n", "another size, same time")
+
+	// A blob that is gone is stored again.
+	id, err := object.Hash(object.TypeBlob, []byte("alphabet\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := filepath.Join(env.Dir, ".grove", "objects", id[:2], id[2:])
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	add("alphabet\n", "blob gone")
+	if _, err := os.Stat(blob); err != nil {
+		t.Errorf("blob not stored again: %v", err)
+	}
+
+	// Without a time to trust, the file is read.
+	list := filepath.Join(env.Dir, ".grove", index.FileName)
+	entries, err := index.Read(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries[0].MTime = 0
+	if err := index.Write(list, entries); err != nil {
+		t.Fatal(err)
+	}
+	write("ALPHABET\n", then.Add(time.Second))
+	add("ALPHABET\n", "no trusted time")
 }

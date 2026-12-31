@@ -258,6 +258,12 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("%s is no longer a regular file", f)
 		}
+		// The size and time it was listed with, which status trusts as well, and
+		// a stored blob: it need not be read. An untrusted time is 0.
+		if p, ok := old[f]; ok && p.MTime != 0 && p.MTime == info.ModTime().UnixNano() && p.Size == info.Size() && !object.Unwritten(r.Path("objects"), p.ID) {
+			done[i] = stored{info, p.ID, int(p.Size), ""} // no warning was due for what is already staged
+			return nil
+		}
 		data, err := os.ReadFile(full(f))
 		if err != nil {
 			return err
