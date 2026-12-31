@@ -142,6 +142,14 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 		touched[key(e.Path)] = true
 	}
 
+	// The files to compare with what is committed, in the order of their paths.
+	type found struct {
+		name, full string
+		info       os.FileInfo
+		held       bool
+		err        error
+	}
+	var files []found
 	check := func(path string, writing bool) error {
 		for i := range len(path) + 1 {
 			if i < len(path) && path[i] != '/' {
@@ -186,34 +194,50 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 			case i < len(path):
 				return fmt.Errorf("%s is in the way and is not committed", name)
 			}
-			ok, err := holds(full, info, versions[key(name)])
-			if err != nil {
-				return err
-			}
-			if !ok {
-				if s.Keep == nil {
-					return fmt.Errorf("%s has changes or is untracked, and would be overwritten", name)
-				}
-				data, err := os.ReadFile(full)
-				if err != nil {
-					return err
-				}
-				if err := s.Keep(name, data); err != nil {
-					return err
-				}
-			}
+			files = append(files, found{name: name, full: full, info: info})
 		}
 		return nil
 	}
+	// The walk stops at its first refusal. A file before that one can still be
+	// refused, and is then the one to report.
+	var blocked error
 	for _, e := range s.Delete {
-		if err := check(e.Path, false); err != nil {
-			return err
+		if blocked = check(e.Path, false); blocked != nil {
+			break
 		}
 	}
 	for _, e := range s.Write {
-		if err := check(e.Path, true); err != nil {
+		if blocked != nil {
+			break
+		}
+		blocked = check(e.Path, true)
+	}
+	// Reading them is most of the time, so several are read at once.
+	_ = object.Each(len(files), func(i int) error {
+		f := &files[i]
+		f.held, f.err = holds(f.full, f.info, versions[key(f.name)])
+		return nil
+	})
+	for _, f := range files {
+		if f.err != nil {
+			return f.err
+		}
+		if f.held {
+			continue
+		}
+		if s.Keep == nil {
+			return fmt.Errorf("%s has changes or is untracked, and would be overwritten", f.name)
+		}
+		data, err := os.ReadFile(f.full)
+		if err != nil {
 			return err
 		}
+		if err := s.Keep(f.name, data); err != nil {
+			return err
+		}
+	}
+	if blocked != nil {
+		return blocked
 	}
 	// Better to find a missing or damaged file now than halfway through.
 	return object.Each(len(s.Write), func(i int) error {
