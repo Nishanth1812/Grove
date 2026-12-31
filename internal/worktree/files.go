@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -221,20 +222,53 @@ func (s pathSet) holds(dir, name string) bool {
 // does not ignore. It skips .grove and .git, and skips links and special files
 // with a warning.
 func Files(top, dir string, ig Ignore, listed Listed, warn io.Writer) ([]File, error) {
-	return walk(top, dir, ig, listed, warn, ig.Ignored(dir, true))
+	return walk(top, dir, readFolder(top, dir), ig, listed, warn, ig.Ignored(dir, true))
 }
 
-func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored bool) ([]File, error) {
+// folder is what listing one folder gave.
+type folder struct {
+	entries []os.DirEntry
+	err     error
+}
+
+func readFolder(top, dir string) folder {
 	entries, err := os.ReadDir(filepath.Join(top, filepath.FromSlash(dir)))
-	if err != nil {
-		return nil, err
+	return folder{entries, err}
+}
+
+// isRepository reports whether name is that of repository metadata, which is
+// never tracked, whatever its letter case.
+func isRepository(name string) bool {
+	return strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git")
+}
+
+func walk(top, dir string, here folder, ig Ignore, listed Listed, warn io.Writer, inIgnored bool) ([]File, error) {
+	if here.err != nil {
+		return nil, here.err
 	}
 
+	// Listing folders is much of the time a walk takes, so those below that are
+	// not ignored are listed several at a time. The rest stays in order.
+	var names []string
+	for _, de := range here.entries {
+		if name := de.Name(); de.IsDir() && !inIgnored && !isRepository(name) && !ig.match(name, true) {
+			names = append(names, name)
+		}
+	}
+	ahead := make([]folder, len(names))
+	_ = object.Each(len(names), func(i int) error {
+		ahead[i] = readFolder(top, path.Join(dir, names[i]))
+		return nil
+	})
+
 	var files []File
-	for _, de := range entries {
+	for _, de := range here.entries {
 		name := de.Name()
-		// Repository metadata is never tracked, whatever its letter case.
-		if strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git") {
+		var sub *folder // listed ahead
+		if len(names) > 0 && names[0] == name {
+			sub, names, ahead = &ahead[0], names[1:], ahead[1:]
+		}
+		if isRepository(name) {
 			continue
 		}
 		rel := name
@@ -260,7 +294,11 @@ func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored b
 			if ignored && listed.dirs.find(top, rel, de.Info) == "" {
 				continue
 			}
-			inside, err := walk(top, rel, ig, listed, warn, ignored)
+			if sub == nil {
+				listing := readFolder(top, rel)
+				sub = &listing
+			}
+			inside, err := walk(top, rel, *sub, ig, listed, warn, ignored)
 			if err != nil {
 				return nil, err
 			}
@@ -282,9 +320,11 @@ func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored b
 			// Outside Windows each of these is a system call, so only listed
 			// files get one.
 			if as != "" {
-				if file.Info, err = de.Info(); err != nil {
+				info, err := de.Info()
+				if err != nil {
 					return nil, err
 				}
+				file.Info = info
 			}
 			files = append(files, file)
 		}
