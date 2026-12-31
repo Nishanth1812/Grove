@@ -71,6 +71,8 @@ func TestReadRefusesDamagedOrUnsafeLists(t *testing.T) {
 		"missing field":       "grove-index 1\n100644 " + id + " 6 \"a\"\n",
 		"folder mode":         "grove-index 1\n40000 " + id + " 6 0 \"a\"\n",
 		"short ID":            "grove-index 1\n100644 ce01 6 0 \"a\"\n",
+		"ID not in hex":       "grove-index 1\n100644 " + id[:20] + "g" + id[21:] + " 6 0 \"a\"\n",
+		"long ID":             "grove-index 1\n100644 " + id + "0 6 0 \"a\"\n",
 		"uppercase ID":        "grove-index 1\n100644 " + strings.ToUpper(id) + " 6 0 \"a\"\n",
 		"negative size":       "grove-index 1\n100644 " + id + " -1 0 \"a\"\n",
 		"bad time":            "grove-index 1\n100644 " + id + " 6 now \"a\"\n",

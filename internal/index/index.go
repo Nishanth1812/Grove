@@ -10,7 +10,6 @@
 package index
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -79,10 +78,18 @@ func parse(data string) ([]Entry, error) {
 		return nil, errors.New("the file is cut off")
 	}
 
-	var entries []Entry
+	entries := make([]Entry, 0, len(lines)-2)
 	for _, line := range lines[1 : len(lines)-1] {
-		fields := strings.SplitN(line, " ", 5)
-		if len(fields) != 5 || !strings.HasPrefix(fields[4], `"`) {
+		// Cut by hand, as SplitN allocates for every line.
+		var fields [5]string
+		ok := true
+		rest := line
+		for i := range 4 {
+			var found bool
+			fields[i], rest, found = strings.Cut(rest, " ")
+			ok = ok && found
+		}
+		if fields[4] = rest; !ok || !strings.HasPrefix(rest, `"`) {
 			return nil, fmt.Errorf("bad line %q", line)
 		}
 		size, sizeErr := strconv.ParseInt(fields[2], 10, 64)
@@ -103,20 +110,22 @@ func check(entries []Entry) error {
 		if e.Mode != object.ModeFile && e.Mode != object.ModeExec {
 			return fmt.Errorf("unsupported mode %q for %q", e.Mode, e.Path)
 		}
-		if raw, err := hex.DecodeString(e.ID); err != nil || len(raw) != 20 || e.ID != strings.ToLower(e.ID) {
+		if len(e.ID) != 40 || strings.Trim(e.ID, "0123456789abcdef") != "" {
 			return fmt.Errorf("invalid object ID %q for %q", e.ID, e.Path)
 		}
 		if e.Size < 0 {
 			return fmt.Errorf("negative size for %q", e.Path)
 		}
-		parts := strings.Split(e.Path, "/")
-		for j, part := range parts {
+		end := 0 // just past the folders above part
+		for part := range strings.SplitSeq(e.Path, "/") {
 			if err := object.ValidateEntryName(part); err != nil {
 				return fmt.Errorf("path %q: %w", e.Path, err)
 			}
-			if files[strings.Join(parts[:j], "/")] {
-				return fmt.Errorf("%q is listed as a file and as a folder", strings.Join(parts[:j], "/"))
+			// A slice of the path, so that a long list costs no allocation here.
+			if end > 0 && files[e.Path[:end-1]] {
+				return fmt.Errorf("%q is listed as a file and as a folder", e.Path[:end-1])
 			}
+			end += len(part) + 1
 		}
 		if i > 0 && e.Path <= entries[i-1].Path {
 			return fmt.Errorf("%q is repeated or out of order", e.Path)
