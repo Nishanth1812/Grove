@@ -432,3 +432,46 @@ func TestCommitTreeRefusesAMalformedTree(t *testing.T) {
 		t.Fatalf("committed %s", res.Stdout)
 	}
 }
+
+// HEAD's files are only looked for, so both a lost one and a damaged new one
+// still have to stop a commit.
+func TestCommitChecksWhatItBuildsOn(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	first := commitFile(env, "one\n", "first")
+	env.WriteFile("new.txt", []byte("new\n"))
+	env.MustRunGrove("add", "new.txt")
+
+	refused := func(content, path string) {
+		t.Helper()
+		id, err := object.Hash(object.TypeBlob, []byte(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(env.Dir, ".grove", "objects", id[:2], id[2:])
+		stored := env.ReadFile(".grove/objects/" + id[:2] + "/" + id[2:])
+		if err := os.Chmod(file, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// The held blob goes missing; the new one is damaged.
+		if content == "one\n" {
+			err = os.Remove(file)
+		} else {
+			err = os.WriteFile(file, []byte("not zlib"), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := env.RunGrove("commit", "-m", "broken")
+		if res.ExitCode == 0 || res.Stdout != "" || !strings.Contains(res.Stderr, path) {
+			t.Errorf("exit=%d stderr=%q, want %s refused", res.ExitCode, res.Stderr, path)
+		}
+		env.WriteFile(".grove/objects/"+id[:2]+"/"+id[2:], stored)
+	}
+	refused("one\n", "staged file file.txt:")
+	refused("new\n", "staged file new.txt:")
+	if got := string(env.ReadFile(".grove/refs/heads/main")); got != first+"\n" {
+		t.Fatalf("main moved to %q", got)
+	}
+	env.MustRunGrove("commit", "-m", "second")
+}

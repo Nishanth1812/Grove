@@ -21,7 +21,7 @@ func runWriteTree(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
-	id, err := index.WriteTree(r.Path("objects"), entries)
+	id, err := index.WriteTree(r.Path("objects"), entries, "")
 	if err != nil {
 		return err
 	}

@@ -314,7 +314,9 @@ func commitMerge(c *cli, r *repo.Repo, head refs.Head, m refs.Merge, message str
 	if err != nil {
 		return "", err
 	}
-	tree, err := index.WriteTree(r.Path("objects"), entries)
+	// A HEAD that cannot be read only means every blob is read in full.
+	ours, _ := readCommit(r, head.ID)
+	tree, err := index.WriteTree(r.Path("objects"), entries, ours.Tree)
 	if err != nil {
 		return "", err
 	}

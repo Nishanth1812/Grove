@@ -137,7 +137,7 @@ func TestWriteTreeAndReadTreeRoundTrip(t *testing.T) {
 		{Mode: object.ModeFile, ID: blob, Path: "a/d"},
 		{Mode: object.ModeFile, ID: blob, Path: "a0"},
 	}
-	tree, err := index.WriteTree(objects, entries)
+	tree, err := index.WriteTree(objects, entries, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestWriteTreeAndReadTreeRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 
-	empty, err := index.WriteTree(objects, nil)
+	empty, err := index.WriteTree(objects, nil, "")
 	if err != nil || empty != "4b825dc642cb6eb9a060e54bf8d69288fbee4904" {
 		t.Fatalf("empty list gave %q, %v", empty, err)
 	}
@@ -156,10 +156,64 @@ func TestWriteTreeAndReadTreeRoundTrip(t *testing.T) {
 }
 
 func TestWriteTreeRefusesAMissingBlob(t *testing.T) {
-	_, err := index.WriteTree(t.TempDir(), []index.Entry{{Mode: object.ModeFile, ID: id, Path: "a/b"}})
+	_, err := index.WriteTree(t.TempDir(), []index.Entry{{Mode: object.ModeFile, ID: id, Path: "a/b"}}, "")
 	if err == nil || !strings.Contains(err.Error(), "a/b") {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// A blob that the tree built on holds is only looked for; every other one is read.
+func TestWriteTreeOnAnEarlierTree(t *testing.T) {
+	objects := t.TempDir()
+	store := func(data string) string {
+		blob, err := object.Write(objects, object.TypeBlob, []byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blob
+	}
+	// replace swaps what is stored for an object, or removes it for nil.
+	replace := func(id string, data []byte) {
+		file := filepath.Join(objects, id[:2], id[2:])
+		if err := os.Chmod(file, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if data != nil {
+			if err := os.WriteFile(file, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	held, added := store("held\n"), store("added\n")
+	base, err := index.WriteTree(objects, []index.Entry{{Mode: object.ModeFile, ID: held, Path: "a"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := []index.Entry{{Mode: object.ModeFile, ID: held, Path: "a"}, {Mode: object.ModeFile, ID: added, Path: "b/c"}}
+	refused := func(when, base, path string) {
+		t.Helper()
+		if _, err := index.WriteTree(objects, entries, base); err == nil || !strings.Contains(err.Error(), "staged file "+path+":") {
+			t.Errorf("%s: err = %v, want %s refused", when, err, path)
+		}
+	}
+
+	replace(held, []byte("not zlib"))
+	if _, err := index.WriteTree(objects, entries, base); err != nil {
+		t.Errorf("a held blob was read: %v", err)
+	}
+	refused("no tree built on", "", "a")
+	refused("the tree built on cannot be read", added, "a")
+	replace(held, []byte{})
+	refused("held blob empty", base, "a")
+	replace(held, nil)
+	refused("held blob missing", base, "a")
+
+	store("held\n")
+	replace(added, []byte("not zlib"))
+	refused("new blob damaged", base, "b/c")
 }
 
 func TestReadRefusesALinkedList(t *testing.T) {
