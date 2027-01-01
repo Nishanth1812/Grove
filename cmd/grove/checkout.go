@@ -48,6 +48,9 @@ func runCheckout(c *cli, args []string) error {
 	}
 	defer finish()
 	if pending != "" {
+		if refs.IsAbort(pending) {
+			return errors.New("a merge abort was cut short; run grove merge --abort to finish it")
+		}
 		if create {
 			return fmt.Errorf("a switch to %s is unfinished; %s", pending[:7], howToFinish(head))
 		}

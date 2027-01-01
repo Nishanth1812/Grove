@@ -80,6 +80,9 @@ func runStatus(c *cli, args []string) error {
 	case replaying:
 		report.Unfinished = verb
 		fmt.Fprintf(out, "%s is unfinished: run grove %s to finish it.\n", capital(aReplay(verb)), verb)
+	case refs.IsAbort(pending):
+		report.Unfinished = "abort"
+		fmt.Fprintf(out, "A merge abort was cut short: run grove merge --abort to finish it.\n")
 	case pending != "" && pending != head.ID && merging:
 		report.Unfinished = "merge"
 		fmt.Fprintf(out, "A merge was cut short: run grove merge %s to finish it, or grove merge --abort.\n", m.Name)

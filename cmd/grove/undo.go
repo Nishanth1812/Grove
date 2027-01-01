@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,7 +31,7 @@ import (
 // is over, however it ended.
 func (c *cli) startRecord(r *repo.Repo, name string, args []string) (finish func(), err error) {
 	nothing := func() {}
-	numbers, err := oplog.Numbers(r)
+	latest, err := oplog.LatestNumber(r)
 	if err != nil {
 		return nil, err
 	}
@@ -39,8 +40,8 @@ func (c *cli) startRecord(r *repo.Repo, name string, args []string) (finish func
 		return nil, err
 	}
 	next := 1
-	if len(numbers) > 0 {
-		last, err := oplog.Read(r, numbers[len(numbers)-1])
+	if latest > 0 {
+		last, err := oplog.Read(r, latest)
 		if err != nil {
 			return nil, fmt.Errorf("%w; move it elsewhere to carry on", err)
 		}
@@ -50,7 +51,7 @@ func (c *cli) startRecord(r *repo.Repo, name string, args []string) (finish func
 				c.record = &last
 				return c.finishRecord(r), nil
 			}
-			if err := closeRecord(r, last); err != nil { // that one was killed
+			if err := closeRecord(r, last, nil, ""); err != nil { // that one was killed
 				return nil, err
 			}
 		}
@@ -58,7 +59,7 @@ func (c *cli) startRecord(r *repo.Repo, name string, args []string) (finish func
 	if pending != "" {
 		return nothing, nil // cut short with no record, so where it began is not known
 	}
-	before, err := captureState(r)
+	before, rawIdx, err := captureStateWithCache(r, nil, "")
 	if err != nil {
 		return nil, fmt.Errorf("record this for undo: %w", err)
 	}
@@ -67,20 +68,24 @@ func (c *cli) startRecord(r *repo.Repo, name string, args []string) (finish func
 		return nil, err
 	}
 	c.record = rec
+	c.indexSnapRaw = rawIdx
+	c.indexSnapID = before.Index
 	return c.finishRecord(r), nil
 }
 
 func (c *cli) finishRecord(r *repo.Repo) func() {
 	return func() {
 		rec := c.record
+		rawIdx, idxID := c.indexSnapRaw, c.indexSnapID
 		c.record = nil
+		c.indexSnapRaw, c.indexSnapID = nil, ""
 		if rec == nil {
 			return
 		}
 		// A switch cut short is closed by whatever finishes it.
 		pending, err := refs.PendingSwitch(r)
 		if err == nil && pending == "" {
-			err = closeRecord(r, *rec)
+			err = closeRecord(r, *rec, rawIdx, idxID)
 		}
 		if err != nil {
 			fmt.Fprintf(c.stderr, "warning: %v\n", err)
@@ -90,8 +95,8 @@ func (c *cli) finishRecord(r *repo.Repo) func() {
 
 // closeRecord adds where things stand now to an open record, or drops it if
 // nothing changed. A change ends the chance to redo what was undone before it.
-func closeRecord(r *repo.Repo, rec oplog.Record) error {
-	after, err := captureState(r)
+func closeRecord(r *repo.Repo, rec oplog.Record, cachedIdxRaw []byte, cachedIdxID string) error {
+	after, _, err := captureStateWithCache(r, cachedIdxRaw, cachedIdxID)
 	if err != nil {
 		return fmt.Errorf("record this for undo: %w", err)
 	}
@@ -126,17 +131,22 @@ func closeRecord(r *repo.Repo, rec oplog.Record) error {
 }
 
 // captureState reads everything but the folder that a command can change.
-func captureState(r *repo.Repo) (s oplog.State, err error) {
+func captureState(r *repo.Repo) (oplog.State, error) {
+	s, _, err := captureStateWithCache(r, nil, "")
+	return s, err
+}
+
+func captureStateWithCache(r *repo.Repo, cachedIdxRaw []byte, cachedIdxID string) (s oplog.State, rawIdx []byte, err error) {
 	head, err := refs.ReadHead(r)
 	if err != nil {
-		return s, err
+		return s, nil, err
 	}
 	if s.Branch = head.Branch; s.Branch == "" {
 		s.ID = head.ID
 	}
 	names, err := refs.ListBranches(r)
 	if err != nil {
-		return s, err
+		return s, nil, err
 	}
 	s.Branches = make(map[string]string, len(names))
 	for _, name := range names {
@@ -146,26 +156,36 @@ func captureState(r *repo.Repo) (s oplog.State, err error) {
 		}
 		s.Branches[name] = id
 	}
-	entries, err := loadIndex(r)
-	if err != nil {
-		return s, err
+	idxPath := r.Path(index.FileName)
+	if info, statErr := os.Lstat(idxPath); statErr == nil && info.Mode().IsRegular() {
+		if data, readErr := os.ReadFile(idxPath); readErr == nil {
+			rawIdx = data
+		}
 	}
-	// An empty list needs no object, so a command that fails leaves none.
-	if len(entries) == 0 {
-		s.Index, err = emptyList()
+	if len(rawIdx) > 0 && cachedIdxID != "" && bytes.Equal(rawIdx, cachedIdxRaw) {
+		s.Index = cachedIdxID
 	} else {
-		s.Index, err = object.Write(r.Path("objects"), object.TypeBlob, index.Encode(entries))
-	}
-	if err != nil {
-		return s, err
+		entries, err := loadIndex(r)
+		if err != nil {
+			return s, nil, err
+		}
+		// An empty list needs no object, so a command that fails leaves none.
+		if len(entries) == 0 {
+			s.Index, err = emptyList()
+		} else {
+			s.Index, err = object.Write(r.Path("objects"), object.TypeBlob, index.Encode(entries))
+		}
+		if err != nil {
+			return s, nil, err
+		}
 	}
 	merge, merging, err := refs.ReadMerge(r)
 	if err != nil || !merging {
-		return s, err
+		return s, rawIdx, err
 	}
 	s.Merge = &merge
 	s.Conflicts, err = refs.ReadConflicts(r)
-	return s, err
+	return s, rawIdx, err
 }
 
 // noteFiles records what the files of a switch hold now and what it will leave,
@@ -376,7 +396,7 @@ func nextRecord(r *repo.Repo, verb string) (oplog.Record, error) {
 			return none, err
 		}
 		if rec.Status == oplog.Open { // its command was killed
-			if err := closeRecord(r, rec); err != nil {
+			if err := closeRecord(r, rec, nil, ""); err != nil {
 				return none, err
 			}
 			if rec, err = oplog.Read(r, numbers[i]); errors.Is(err, fs.ErrNotExist) {
@@ -526,6 +546,11 @@ func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State,
 	if err := s.Check(r.WorkTree, r.Path("objects"), known, foldCase); err != nil {
 		return err
 	}
+	// Validate target commits, their trees, and staged blobs before moving any
+	// refs or writing files so undo/redo cannot leave HEAD or branches broken.
+	if err := validateTargetState(r, to, branches, moved, listTo, staged); err != nil {
+		return fmt.Errorf("cannot %s grove %s: %w", verb, rec.Command, err)
+	}
 	// Read while HEAD is still where it was: without a list of its own, the
 	// staging list is HEAD's commit.
 	entries, err := loadIndex(r)
@@ -607,6 +632,59 @@ func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State,
 // emptyList is the ID a record gives a staging list with nothing in it.
 func emptyList() (string, error) {
 	return object.Hash(object.TypeBlob, index.Encode(nil))
+}
+
+// validateTargetState ensures every commit, tree, and staged blob that a
+// replay will point HEAD, branches, merge state, or the staging list at is
+// intact and readable before anything is modified.
+func validateTargetState(r *repo.Repo, to oplog.State, branches []string, moved bool, listTo map[string]index.Entry, staged []string) error {
+	commitIDs := make(map[string]bool)
+	addCommit := func(id string) {
+		if id != "" && id != oplog.Unreadable {
+			commitIDs[id] = true
+		}
+	}
+	for _, name := range branches {
+		addCommit(to.Branches[name])
+	}
+	if moved {
+		if to.Branch == "" {
+			addCommit(to.ID)
+		} else {
+			addCommit(to.Branches[to.Branch])
+		}
+	}
+	if to.Merge != nil {
+		addCommit(to.Merge.Ours)
+		addCommit(to.Merge.Theirs)
+	}
+	objectsDir := r.Path("objects")
+	for _, id := range slices.Sorted(maps.Keys(commitIDs)) {
+		c, err := readCommit(r, id)
+		if err != nil {
+			return fmt.Errorf("target commit %s: %w", id, err)
+		}
+		if _, err := index.ReadTree(objectsDir, c.Tree); err != nil {
+			return fmt.Errorf("target commit %s tree: %w", id, err)
+		}
+	}
+	var toCheck []index.Entry
+	for _, path := range staged {
+		if e, ok := listTo[path]; ok {
+			toCheck = append(toCheck, e)
+		}
+	}
+	return object.Each(len(toCheck), func(i int) error {
+		e := toCheck[i]
+		typ, _, err := object.Stat(objectsDir, e.ID)
+		if err == nil && typ != object.TypeBlob {
+			err = fmt.Errorf("object %s is a %s, not a blob", e.ID, typ)
+		}
+		if err != nil {
+			return fmt.Errorf("staged file %s: %w", e.Path, err)
+		}
+		return nil
+	})
 }
 
 // storedList reads a staging list that a record kept, by path.

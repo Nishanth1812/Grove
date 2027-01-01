@@ -29,8 +29,20 @@ func BeginReplay(r *repo.Repo, verb string, record int) error {
 	return replace(r, r.Path(switchFile), fmt.Sprintf("%s %d", verb, record))
 }
 
+// IsAbort reports whether pending names an interrupted merge abort.
+func IsAbort(pending string) bool {
+	return pending == "abort"
+}
+
+// BeginAbort records that a merge abort is under way. The caller holds the
+// repository lock, and ends it with EndSwitch.
+func BeginAbort(r *repo.Repo) error {
+	return replace(r, r.Path(switchFile), "abort")
+}
+
 // PendingSwitch returns the commit an unfinished switch was heading for, what
-// Replay reads for an unfinished undo or redo, or "".
+// Replay reads for an unfinished undo or redo, "abort" for an unfinished merge
+// abort, or "".
 func PendingSwitch(r *repo.Repo) (string, error) {
 	path := r.Path(switchFile)
 	info, err := os.Lstat(path)
@@ -48,7 +60,7 @@ func PendingSwitch(r *repo.Repo) (string, error) {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 	id := strings.TrimRight(string(data), "\r\n")
-	if _, _, replay := Replay(id); !replay && !isID(id) {
+	if _, _, replay := Replay(id); !replay && !IsAbort(id) && !isID(id) {
 		return "", fmt.Errorf("%s is damaged: expected a commit ID", path)
 	}
 	return id, nil

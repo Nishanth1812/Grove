@@ -749,3 +749,34 @@ func TestMergeAbortRefusesCorruptStagedOnlyBackup(t *testing.T) {
 		t.Fatalf("expected refusal on corrupt staged-only object, got exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
 	}
 }
+
+func TestInterruptedMergeAbortReportsAbortRecovery(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("a", []byte("start\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "side")
+	e.WriteFile("a", []byte("theirs\n"))
+	commitAll(e, "side")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("a", []byte("ours\n"))
+	commitAll(e, "mine")
+
+	if res := e.RunGrove("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("expected conflict")
+	}
+	// Simulate interruption during merge --abort.
+	e.WriteFile(".grove/CHECKOUT", []byte("abort\n"))
+
+	st := e.MustRunGrove("status").Stdout
+	if !strings.Contains(st, "merge abort was cut short") || !strings.Contains(st, "grove merge --abort") {
+		t.Fatalf("status did not report interrupted abort:\n%s", st)
+	}
+	if res := e.RunGrove("merge", "side"); res.ExitCode == 0 || !strings.Contains(res.Stderr, "merge abort was cut short") {
+		t.Fatalf("merge side should point to --abort: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	e.MustRunGrove("merge", "--abort")
+	if exists(e, ".grove/CHECKOUT") || exists(e, ".grove/MERGE_HEAD") {
+		t.Fatal("abort state not cleaned up")
+	}
+}

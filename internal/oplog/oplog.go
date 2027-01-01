@@ -109,6 +109,28 @@ func Numbers(r *repo.Repo) ([]int, error) {
 	return numbers, nil
 }
 
+// LatestNumber returns the highest record number, or 0 if there are none,
+// without allocating or sorting the full list.
+func LatestNumber(r *repo.Repo) (int, error) {
+	if err := checkDir(r); err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(r.Path(dirName))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("list undo records: %w", err)
+	}
+	latest := 0
+	for _, e := range entries {
+		if n, err := strconv.Atoi(e.Name()); err == nil && n > latest && strconv.Itoa(n) == e.Name() {
+			latest = n
+		}
+	}
+	return latest, nil
+}
+
 // Read loads record n.
 func Read(r *repo.Repo, n int) (Record, error) {
 	if err := checkDir(r); err != nil {
@@ -220,7 +242,13 @@ func parse(data string) (Record, error) {
 	if len(lines) < 3 || lines[len(lines)-2] != "end" || lines[len(lines)-1] != "" {
 		return rec, errors.New("the file is cut off")
 	}
-	indexes := 0
+	type sideSeen struct {
+		any, head, index, merge bool
+		branches                map[string]bool
+	}
+	var beforeSeen, afterSeen sideSeen
+	var seenStatus, seenCommand, seenTime bool
+	seenFiles := map[string]bool{}
 	for _, line := range lines[1 : len(lines)-2] {
 		f, err := fields(line)
 		if err != nil {
@@ -232,12 +260,20 @@ func parse(data string) (Record, error) {
 		}
 		switch f[0] {
 		case "status":
+			if seenStatus || len(f) != 2 {
+				return rec, bad
+			}
+			seenStatus = true
 			switch rec.Status = Status(f[1]); rec.Status {
 			case Open, Done, Undone, Spent:
 			default:
 				return rec, bad
 			}
 		case "command":
+			if seenCommand || len(f) != 2 {
+				return rec, bad
+			}
+			seenCommand = true
 			// Printed as it is, so nothing in it may drive a terminal.
 			rec.Command = f[1]
 			control := func(r rune) bool { return !unicode.IsPrint(r) }
@@ -245,16 +281,45 @@ func parse(data string) (Record, error) {
 				return rec, bad
 			}
 		case "time":
+			if seenTime || len(f) != 2 {
+				return rec, bad
+			}
+			seenTime = true
 			if rec.Time, err = strconv.ParseInt(f[1], 10, 64); err != nil {
 				return rec, bad
 			}
 		case "before", "after":
-			s := &rec.Before
+			s, seen := &rec.Before, &beforeSeen
 			if f[0] == "after" {
-				s = &rec.After
+				s, seen = &rec.After, &afterSeen
 			}
-			if f[1] == "index" {
-				indexes++
+			seen.any = true
+			switch f[1] {
+			case "head":
+				if seen.head {
+					return rec, fmt.Errorf("duplicate head in %q", line)
+				}
+				seen.head = true
+			case "index":
+				if seen.index {
+					return rec, fmt.Errorf("duplicate index in %q", line)
+				}
+				seen.index = true
+			case "merge":
+				if seen.merge {
+					return rec, fmt.Errorf("duplicate merge in %q", line)
+				}
+				seen.merge = true
+			case "branch":
+				if len(f) >= 3 {
+					if seen.branches == nil {
+						seen.branches = map[string]bool{}
+					}
+					if seen.branches[f[2]] {
+						return rec, fmt.Errorf("duplicate branch in %q", line)
+					}
+					seen.branches[f[2]] = true
+				}
 			}
 			if err := s.parse(f[1:]); err != nil {
 				return rec, fmt.Errorf("%w in %q", err, line)
@@ -268,17 +333,32 @@ func parse(data string) (Record, error) {
 			if err := errors.Join(err1, err2, checkPath(f[5])); err != nil {
 				return rec, fmt.Errorf("%w in %q", err, line)
 			}
+			if seenFiles[f[5]] {
+				return rec, fmt.Errorf("duplicate file %q", f[5])
+			}
+			seenFiles[f[5]] = true
 			rec.Files = append(rec.Files, File{Path: f[5], Before: before, After: after})
 		default:
 			return rec, bad
 		}
 	}
-	want := 2
-	if rec.Status == Open {
-		want = 1
-	}
-	if rec.Status == "" || indexes != want {
+	if !seenStatus || !seenCommand || !seenTime || !beforeSeen.head || !beforeSeen.index {
 		return rec, errors.New("a part of the record is missing")
+	}
+	if len(rec.Before.Conflicts) > 0 && rec.Before.Merge == nil {
+		return rec, errors.New("conflicts without a merge in before state")
+	}
+	if rec.Status == Open {
+		if afterSeen.any {
+			return rec, errors.New("open record must not have an after state")
+		}
+	} else {
+		if !afterSeen.head || !afterSeen.index {
+			return rec, errors.New("a part of the record is missing")
+		}
+		if len(rec.After.Conflicts) > 0 && rec.After.Merge == nil {
+			return rec, errors.New("conflicts without a merge in after state")
+		}
 	}
 	return rec, nil
 }

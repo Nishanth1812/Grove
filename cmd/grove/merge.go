@@ -88,9 +88,14 @@ func runMerge(c *cli, args []string) error {
 	switch {
 	case args[0] == "--abort":
 		if !s.merging {
+			if refs.IsAbort(s.pending) {
+				return refs.EndSwitch(r)
+			}
 			return errors.New("there is no merge to abort; grove status shows where things stand")
 		}
 		return abortMerge(c, r, s.merge)
+	case refs.IsAbort(s.pending):
+		return errors.New("a merge abort was cut short; run grove merge --abort to finish it")
 	case s.merging && s.pending != "":
 		return resumeMerge(c, r, s, args[0])
 	case s.merging:
@@ -120,7 +125,7 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 	}
 	// The order matters: with a merge recorded and no switch pending, the files
 	// are all in place, and commit may finish it.
-	if err := refs.BeginSwitch(r, m.Theirs); err != nil {
+	if err := refs.BeginAbort(r); err != nil {
 		return err
 	}
 	if err := refs.BeginMerge(r, m); err != nil {
@@ -437,7 +442,7 @@ func abortMerge(c *cli, r *repo.Repo, m refs.Merge) error {
 			fmt.Fprintf(c.stdout, "what you had staged for %s is kept as %s\n", quotePath(e.Path, false), e.ID)
 		}
 	}
-	if err := refs.BeginSwitch(r, m.Theirs); err != nil {
+	if err := refs.BeginAbort(r); err != nil {
 		return err
 	}
 	if err := apply(c, r, s, ours, staged); err != nil {
