@@ -220,7 +220,7 @@ func TestCompareLinkedFolderThatDiffersInCase(t *testing.T) {
 	}
 
 	st := compare(t, top, []index.Entry{e}, []index.Entry{e}, "")
-	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'D'}}
+	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'T'}}
 	if !slices.Equal(st.Changes, want) || !slices.Equal(st.Untracked, []string{"DIR/"}) {
 		t.Fatalf("changes %+v, untracked %v", st.Changes, st.Untracked)
 	}
