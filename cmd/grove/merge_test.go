@@ -675,3 +675,77 @@ func contents(t *testing.T, env *testutil.Env, name string) string {
 	}
 	return string(data)
 }
+
+func TestMergeAbortRepairsDamagedBackupBlob(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("a", []byte("start\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "topic")
+	e.WriteFile("a", []byte("theirs\n"))
+	commitAll(e, "topic")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("a", []byte("ours\n"))
+	commitAll(e, "mine")
+
+	if res := e.RunGrove("merge", "topic"); res.ExitCode == 0 {
+		t.Fatal("expected conflict")
+	}
+	e.WriteFile("a", []byte("my resolution\n"))
+	e.MustRunGrove("add", "a")
+	oid := output(e, "hash-object", "a")
+
+	// Simulate disk corruption of the stored resolution blob before aborting.
+	objPath := filepath.Join(e.Dir, ".grove", "objects", oid[:2], oid[2:])
+	raw, err := os.ReadFile(objPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(objPath, raw[:6], 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e.MustRunGrove("merge", "--abort")
+	if got := contents(t, e, "a"); got != "ours\n" {
+		t.Fatalf("after abort, a = %q", got)
+	}
+	// Both cat-file and undo must recover the user's resolution intact.
+	if got := e.MustRunGrove("cat-file", "-p", oid).Stdout; got != "my resolution\n" {
+		t.Fatalf("cat-file recovered %q", got)
+	}
+	e.MustRunGrove("undo")
+	if got := contents(t, e, "a"); got != "my resolution\n" {
+		t.Fatalf("after undo, a = %q", got)
+	}
+}
+
+func TestMergeAbortRefusesCorruptStagedOnlyBackup(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("a", []byte("start\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "topic")
+	e.WriteFile("a", []byte("theirs\n"))
+	commitAll(e, "topic")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("a", []byte("ours\n"))
+	commitAll(e, "mine")
+
+	if res := e.RunGrove("merge", "topic"); res.ExitCode == 0 {
+		t.Fatal("expected conflict")
+	}
+	e.WriteFile("a", []byte("staged only resolution\n"))
+	e.MustRunGrove("add", "a")
+	oid := output(e, "hash-object", "a")
+	// Restore working tree to ours so s.Keep is not called for a, making oid staged-only.
+	e.WriteFile("a", []byte("ours\n"))
+	objPath := filepath.Join(e.Dir, ".grove", "objects", oid[:2], oid[2:])
+	if err := os.WriteFile(objPath, []byte("corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := e.RunGrove("merge", "--abort")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "cannot keep") {
+		t.Fatalf("expected refusal on corrupt staged-only object, got exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+}

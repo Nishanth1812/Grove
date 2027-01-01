@@ -475,3 +475,37 @@ func TestCommitChecksWhatItBuildsOn(t *testing.T) {
 	}
 	env.MustRunGrove("commit", "-m", "second")
 }
+
+func TestCommitRepairsDamagedExistingTree(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("dir/a.txt", []byte("a\n"))
+	env.WriteFile("b.txt", []byte("b\n"))
+	env.MustRunGrove("add", ".")
+	env.MustRunGrove("commit", "-m", "first")
+
+	// Find the subtree ID for "dir" and corrupt its stored tree object on disk.
+	headBody := env.MustRunGrove("cat-file", "-p", "HEAD").Stdout
+	rootTree := strings.Fields(headBody)[1]
+	lsOut := env.MustRunGrove("ls-tree", rootTree).Stdout
+	var dirTreeID string
+	for _, line := range strings.Split(strings.TrimSpace(lsOut), "\n") {
+		info, name, _ := strings.Cut(line, "\t")
+		if name == "dir" {
+			dirTreeID = strings.Fields(info)[2]
+		}
+	}
+	if dirTreeID == "" {
+		t.Fatalf("could not find dir tree in:\n%s", lsOut)
+	}
+	treePath := filepath.Join(env.Dir, ".grove", "objects", dirTreeID[:2], dirTreeID[2:])
+	if err := os.WriteFile(treePath, []byte("corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Modify b.txt and commit; dir's tree object should be repaired so status succeeds.
+	env.WriteFile("b.txt", []byte("b2\n"))
+	env.MustRunGrove("add", "b.txt")
+	env.MustRunGrove("commit", "-m", "second")
+	env.MustRunGrove("status")
+}

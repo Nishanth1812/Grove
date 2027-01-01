@@ -192,13 +192,13 @@ func (c *cli) noteFiles(r *repo.Repo, s worktree.Switch) error {
 		// A file renamed only in letter case is not yet there under its new name.
 		old, deleted := gone[strings.ToLower(path)]
 		if !foldCase || !deleted || old == path {
-			var data []byte
 			var err error
-			if before, data, err = onDisk(r.WorkTree, path); err != nil {
+			if before, err = onDisk(r.WorkTree, path); err != nil {
 				return err
 			}
 			if before.ID != "" {
-				if _, err := object.Write(r.Path("objects"), object.TypeBlob, data); err != nil {
+				full := filepath.Join(r.WorkTree, filepath.FromSlash(path))
+				if _, _, err := object.WriteFile(r.Path("objects"), full); err != nil {
 					return err
 				}
 			}
@@ -223,21 +223,17 @@ func (c *cli) noteFiles(r *repo.Repo, s worktree.Switch) error {
 
 // onDisk describes the file at a path of the project. A folder, a link or
 // nothing there all count as no file.
-func onDisk(top, path string) (oplog.Version, []byte, error) {
+func onDisk(top, path string) (oplog.Version, error) {
 	full := filepath.Join(top, filepath.FromSlash(path))
 	info, err := os.Lstat(full)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && !info.Mode().IsRegular()) {
-		return oplog.Version{}, nil, nil
+		return oplog.Version{}, nil
 	}
 	if err != nil {
-		return oplog.Version{}, nil, err
+		return oplog.Version{}, err
 	}
-	data, err := os.ReadFile(full)
-	if err != nil {
-		return oplog.Version{}, nil, err
-	}
-	id, err := object.Hash(object.TypeBlob, data)
-	return oplog.Version{Mode: worktree.FileMode(info.Mode()), ID: id}, data, err
+	id, _, err := object.HashFile(full)
+	return oplog.Version{Mode: worktree.FileMode(info.Mode()), ID: id}, err
 }
 
 // commandLine shows a command as it could be typed again, on one line.
@@ -496,7 +492,7 @@ func takeBack(r *repo.Repo, rec oplog.Record, verb string, from, to oplog.State,
 		}
 		seen[key] = true
 		a, b := holds[key], takes[key]
-		disk, _, err := onDisk(r.WorkTree, f.Path)
+		disk, err := onDisk(r.WorkTree, f.Path)
 		if err != nil {
 			return err
 		}

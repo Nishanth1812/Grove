@@ -244,7 +244,7 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 	type stored struct {
 		info os.FileInfo
 		id   string
-		size int
+		size int64
 		risk string
 	}
 	done := make([]stored, len(files))
@@ -261,18 +261,15 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		// The size and time it was listed with, which status trusts as well, and
 		// a stored blob: it need not be read. An untrusted time is 0.
 		if p, ok := old[f]; ok && p.MTime != 0 && p.MTime == info.ModTime().UnixNano() && p.Size == info.Size() && !object.Unwritten(r.Path("objects"), p.ID) {
-			done[i] = stored{info, p.ID, int(p.Size), ""} // no warning was due for what is already staged
+			done[i] = stored{info, p.ID, p.Size, ""} // no warning was due for what is already staged
 			return nil
 		}
-		data, err := os.ReadFile(full(f))
-		if err != nil {
-			return err
-		}
-		id, err := object.Write(r.Path("objects"), object.TypeBlob, data)
+		scanner := newRiskScanner(f)
+		id, size, err := object.WriteBlob(r.Path("objects"), full(f), scanner)
 		if err != nil {
 			return fmt.Errorf("store %s: %w", f, err)
 		}
-		done[i] = stored{info, id, len(data), risk(f, data)}
+		done[i] = stored{info, id, size, scanner.reason()}
 		return nil
 	})
 	if err != nil {

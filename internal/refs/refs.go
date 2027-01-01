@@ -319,20 +319,7 @@ func replace(r *repo.Repo, path, line string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("write ref: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("write ref: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // nothing to remove once renamed
-
-	_, err = tmp.WriteString(line + "\n")
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if err := errors.Join(err, tmp.Close()); err != nil {
-		return fmt.Errorf("write ref: %w", err)
-	}
-	if err := repo.Rename(tmp.Name(), path); err != nil {
+	if err := repo.WriteFileAtomic(path, []byte(line+"\n")); err != nil {
 		return fmt.Errorf("write ref: %w", err)
 	}
 	return nil

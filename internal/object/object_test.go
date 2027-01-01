@@ -382,3 +382,64 @@ func TestObjectsAfterDamagedOnes(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestWriteRepairsCorruptExistingObject(t *testing.T) {
+	dir := t.TempDir()
+	payload := []byte("important resolution\n")
+	id, err := object.Write(dir, object.TypeBlob, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objPath := filepath.Join(dir, id[:2], id[2:])
+	// Truncate the stored object to simulate disk corruption.
+	raw, err := os.ReadFile(objPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(objPath, raw[:6], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := object.Read(dir, id); !errors.Is(err, object.ErrCorrupt) {
+		t.Fatalf("expected corrupt before repair, got %v", err)
+	}
+	if gotID, err := object.Write(dir, object.TypeBlob, payload); err != nil || gotID != id {
+		t.Fatalf("Write repair failed: id=%q err=%v", gotID, err)
+	}
+	obj, err := object.Read(dir, id)
+	if err != nil || !bytes.Equal(obj.Data, payload) {
+		t.Fatalf("after repair: obj=%+v err=%v", obj, err)
+	}
+}
+
+func TestStreamingWriteFileAndCopyBlobBoundedMemory(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "big.bin")
+	// 16 MiB compressible payload.
+	if err := os.WriteFile(src, make([]byte, 16<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	id, size, err := object.WriteFile(dir, src)
+	if err != nil || size != 16<<20 {
+		t.Fatalf("WriteFile: id=%q size=%d err=%v", id, size, err)
+	}
+	hashID, hashSize, err := object.HashFile(src)
+	if err != nil || hashID != id || hashSize != size {
+		t.Fatalf("HashFile: id=%q size=%d err=%v", hashID, hashSize, err)
+	}
+	dst := filepath.Join(t.TempDir(), "out.bin")
+	f, err := os.Create(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = object.CopyBlob(dir, id, f)
+	closeErr := f.Close()
+	runtime.ReadMemStats(&after)
+	if err != nil || closeErr != nil {
+		t.Fatalf("CopyBlob: err=%v close=%v", err, closeErr)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 8<<20 {
+		t.Fatalf("streaming allocated %d MB for 16 MB blob", n>>20)
+	}
+}

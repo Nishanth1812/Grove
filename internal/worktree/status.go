@@ -179,12 +179,8 @@ func compareDetails(f File, e index.Entry) (differs, unsure bool) {
 	return false, e.MTime == 0 || f.Info.ModTime().UnixNano() != e.MTime || f.Info.Size() != e.Size
 }
 
-// contentDiffers reads the file to see whether it still holds what was staged.
+// contentDiffers streams the file to see whether it still holds what was staged.
 func contentDiffers(top string, f File, e index.Entry) (bool, error) {
-	data, err := os.ReadFile(filepath.Join(top, filepath.FromSlash(f.Path)))
-	if err != nil {
-		return false, err
-	}
-	id, err := object.Hash(object.TypeBlob, data)
+	id, _, err := object.HashFile(filepath.Join(top, filepath.FromSlash(f.Path)))
 	return id != e.ID, err
 }

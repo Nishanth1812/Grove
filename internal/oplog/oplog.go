@@ -144,20 +144,7 @@ func Write(r *repo.Repo, rec Record) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("write undo record: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("write undo record: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // nothing to remove once renamed
-
-	_, err = tmp.Write(format(rec))
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if err := errors.Join(err, tmp.Close()); err != nil {
-		return fmt.Errorf("write undo record: %w", err)
-	}
-	if err := repo.Rename(tmp.Name(), r.Path(dirName, strconv.Itoa(rec.N))); err != nil {
+	if err := repo.WriteFileAtomic(r.Path(dirName, strconv.Itoa(rec.N)), format(rec)); err != nil {
 		return fmt.Errorf("write undo record: %w", err)
 	}
 	return nil

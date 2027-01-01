@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -167,21 +166,7 @@ func Write(file string, entries []Entry) error {
 		return fmt.Errorf("write staging list: %w", err)
 	}
 
-	out := encode(sorted)
-	tmp, err := os.CreateTemp(filepath.Dir(file), ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("write staging list: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // nothing to remove once renamed
-
-	_, err = tmp.Write(out)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if err := errors.Join(err, tmp.Close()); err != nil {
-		return fmt.Errorf("write staging list: %w", err)
-	}
-	if err := repo.Rename(tmp.Name(), file); err != nil {
+	if err := repo.WriteFileAtomic(file, encode(sorted)); err != nil {
 		return fmt.Errorf("write staging list: %w", err)
 	}
 	return nil

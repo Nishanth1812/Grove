@@ -427,6 +427,13 @@ func abortMerge(c *cli, r *repo.Repo, m refs.Merge) error {
 	}
 	for _, e := range staged {
 		if !known[e.Path+"\x00"+e.ID] && !kept[e.ID] {
+			typ, _, err := object.Stat(r.Path("objects"), e.ID)
+			if err == nil && typ != object.TypeBlob {
+				err = fmt.Errorf("object %s is a %s, not a blob", e.ID, typ)
+			}
+			if err != nil {
+				return fmt.Errorf("cannot keep what you had staged for %s: %w", quotePath(e.Path, false), err)
+			}
 			fmt.Fprintf(c.stdout, "what you had staged for %s is kept as %s\n", quotePath(e.Path, false), e.ID)
 		}
 	}

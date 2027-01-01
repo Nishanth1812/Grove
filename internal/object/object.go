@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,14 +51,16 @@ func validType(t Type) bool {
 	return t == TypeBlob || t == TypeTree || t == TypeCommit
 }
 
-func formatHeader(objType Type, size int) []byte {
+func formatHeader(objType Type, size int64) []byte {
 	buf := make([]byte, 0, len(objType)+24)
 	buf = append(buf, objType...)
 	buf = append(buf, ' ')
-	buf = strconv.AppendInt(buf, int64(size), 10)
+	buf = strconv.AppendInt(buf, size, 10)
 	buf = append(buf, 0)
 	return buf
 }
+
+var copyBufs = sync.Pool{New: func() any { b := make([]byte, 32<<10); return &b }}
 
 // Hash computes the 40-character lowercase SHA-1 hex ID of an object
 // without copying its payload.
@@ -66,9 +69,51 @@ func Hash(objType Type, data []byte) (string, error) {
 		return "", fmt.Errorf("invalid object type %q", objType)
 	}
 	h := sha1.New()
-	h.Write(formatHeader(objType, len(data)))
+	h.Write(formatHeader(objType, int64(len(data))))
 	h.Write(data)
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// HashReader computes the SHA-1 hex ID of an object by streaming size bytes
+// from r without holding the payload in memory.
+func HashReader(objType Type, size int64, r io.Reader) (string, error) {
+	if !validType(objType) {
+		return "", fmt.Errorf("invalid object type %q", objType)
+	}
+	if size < 0 {
+		return "", fmt.Errorf("%w: negative size %d", ErrInvalidHeader, size)
+	}
+	h := sha1.New()
+	h.Write(formatHeader(objType, size))
+	bp := copyBufs.Get().(*[]byte)
+	defer copyBufs.Put(bp)
+	n, err := io.CopyBuffer(h, io.LimitReader(r, size+1), *bp)
+	if err != nil {
+		return "", err
+	}
+	if n != size {
+		return "", fmt.Errorf("%w: expected %d bytes, got %d", ErrSizeMismatch, size, n)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// HashFile computes the blob SHA-1 hex ID and byte size of the file at path by
+// streaming it in bounded memory.
+func HashFile(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	id, err := HashReader(TypeBlob, info.Size(), f)
+	if err != nil {
+		return "", 0, err
+	}
+	return id, info.Size(), nil
 }
 
 // Marshal encodes an object into Git's raw format: "<type> <len>\x00<data>".
@@ -76,7 +121,7 @@ func Marshal(objType Type, data []byte) ([]byte, error) {
 	if !validType(objType) {
 		return nil, fmt.Errorf("invalid object type %q", objType)
 	}
-	header := formatHeader(objType, len(data))
+	header := formatHeader(objType, int64(len(data)))
 	raw := make([]byte, len(header)+len(data))
 	copy(raw, header)
 	copy(raw[len(header):], data)
@@ -97,7 +142,7 @@ func Unmarshal(raw []byte) (Object, error) {
 		return Object{}, err
 	}
 
-	if len(body) != size {
+	if int64(len(body)) != size {
 		return Object{}, fmt.Errorf("%w: header says %d bytes, got %d", ErrSizeMismatch, size, len(body))
 	}
 
@@ -110,7 +155,7 @@ func Unmarshal(raw []byte) (Object, error) {
 }
 
 // parseHeader reads "<type> <size>", the part before the first null byte.
-func parseHeader(header []byte) (Type, int, error) {
+func parseHeader(header []byte) (Type, int64, error) {
 	typeBytes, sizeBytes, ok := bytes.Cut(header, []byte{' '})
 	if !ok {
 		return "", 0, fmt.Errorf("%w: missing space separator", ErrInvalidHeader)
@@ -120,8 +165,8 @@ func parseHeader(header []byte) (Type, int, error) {
 		return "", 0, fmt.Errorf("%w: unknown type %q", ErrInvalidHeader, string(typeBytes))
 	}
 	sizeStr := string(sizeBytes)
-	size, err := strconv.Atoi(sizeStr)
-	if err != nil || size < 0 || strconv.Itoa(size) != sizeStr {
+	size, err := strconv.ParseInt(sizeStr, 10, 64)
+	if err != nil || size < 0 || strconv.FormatInt(size, 10) != sizeStr {
 		return "", 0, fmt.Errorf("%w: invalid size %q", ErrInvalidHeader, sizeStr)
 	}
 	return objType, size, nil
@@ -153,8 +198,55 @@ func Unwritten(objectsDir, id string) bool {
 // Reset clears all of one, an earlier error included.
 var compressors = sync.Pool{New: func() any { return zlib.NewWriter(io.Discard) }}
 
+// existingValid reports whether dst already holds an intact object matching
+// id, objType and size. A missing, empty or corrupt file returns false so the
+// caller writes a fresh, verified copy.
+func existingValid(objectsDir, id string, objType Type, size int64) (bool, error) {
+	dst := filepath.Join(objectsDir, id[:2], id[2:])
+	info, err := os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check object %s: %w", id, err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: %s is not a regular file", ErrCorrupt, dst)
+	}
+	if info.Size() == 0 {
+		return false, nil
+	}
+	typ, gotSize, err := stat64(objectsDir, id)
+	if err == nil && typ == objType && gotSize == size {
+		return true, nil
+	}
+	if err == nil || errors.Is(err, ErrCorrupt) {
+		return false, nil
+	}
+	return false, err
+}
+
+func placeObject(objectsDir, id string, objType Type, size int64, tmpPath, dst string) error {
+	if err := os.Rename(tmpPath, dst); err != nil {
+		if valid, vErr := existingValid(objectsDir, id, objType, size); vErr == nil && valid {
+			return nil
+		}
+		// Windows refuses to replace a read-only file, such as a damaged object.
+		if runtime.GOOS == "windows" {
+			if info, statErr := os.Lstat(dst); statErr == nil && info.Mode().IsRegular() && info.Mode()&0o200 == 0 {
+				_ = os.Chmod(dst, 0o666)
+			}
+		}
+		if err := repo.Rename(tmpPath, dst); err != nil {
+			return fmt.Errorf("store object %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
 // Write compresses and atomically stores an object under objectsDir/xx/yyyy...
-// If an object with the same ID already exists, Write skips writing it again.
+// If an intact object with the same ID already exists, Write skips rewriting it.
+// If the existing file is empty or corrupt, Write replaces it atomically.
 func Write(objectsDir string, objType Type, data []byte) (string, error) {
 	id, err := Hash(objType, data)
 	if err != nil {
@@ -166,16 +258,10 @@ func Write(objectsDir string, objType Type, data []byte) (string, error) {
 	if err := realDir(subDir); err != nil {
 		return "", fmt.Errorf("store object %s: %w", id, err)
 	}
-	if info, err := os.Lstat(dst); err == nil {
-		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%w: %s is not a regular file", ErrCorrupt, dst)
-		}
-		// A crash can leave an empty file; write it again instead of keeping it.
-		if info.Size() > 0 {
-			return id, nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("check object %s: %w", id, err)
+	if valid, err := existingValid(objectsDir, id, objType, int64(len(data))); err != nil {
+		return "", err
+	} else if valid {
+		return id, nil
 	}
 
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
@@ -196,7 +282,7 @@ func Write(objectsDir string, objType Type, data []byte) (string, error) {
 	zw := compressors.Get().(*zlib.Writer)
 	defer compressors.Put(zw)
 	zw.Reset(tmp)
-	if _, err := zw.Write(formatHeader(objType, len(data))); err != nil {
+	if _, err := zw.Write(formatHeader(objType, int64(len(data)))); err != nil {
 		_ = zw.Close()
 		_ = tmp.Close()
 		return "", fmt.Errorf("compress header: %w", err)
@@ -220,17 +306,111 @@ func Write(objectsDir string, objType Type, data []byte) (string, error) {
 		return "", fmt.Errorf("close temp object: %w", err)
 	}
 
-	if err := os.Rename(tmpPath, dst); err != nil {
-		if info, statErr := os.Lstat(dst); statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			return id, nil
-		}
-		// An empty leftover that something has open: wait, as for other files.
-		if err := repo.Rename(tmpPath, dst); err != nil {
-			return "", fmt.Errorf("store object %s: %w", id, err)
-		}
+	if err := placeObject(objectsDir, id, objType, int64(len(data)), tmpPath, dst); err != nil {
+		return "", err
 	}
 	tmpPath = ""
 	return id, nil
+}
+
+// WriteFile streams a file from disk into the object store as a blob in bounded
+// memory, returning its ID and byte size.
+func WriteFile(objectsDir, path string) (string, int64, error) {
+	return WriteBlob(objectsDir, path, nil)
+}
+
+// WriteBlob streams a file from disk into the object store as a blob in bounded
+// memory. If tee is non-nil, every read chunk of file content is also written
+// to tee in the same pass.
+func WriteBlob(objectsDir, path string, tee io.Writer) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	size := info.Size()
+
+	if err := os.MkdirAll(objectsDir, 0o755); err != nil {
+		return "", 0, fmt.Errorf("create objects dir %s: %w", objectsDir, err)
+	}
+	tmp, err := os.CreateTemp(objectsDir, ".tmp-*")
+	if err != nil {
+		return "", 0, fmt.Errorf("create temp object file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	zw := compressors.Get().(*zlib.Writer)
+	defer compressors.Put(zw)
+	zw.Reset(tmp)
+
+	hdr := formatHeader(TypeBlob, size)
+	h := sha1.New()
+	h.Write(hdr)
+	if _, err := zw.Write(hdr); err != nil {
+		_ = zw.Close()
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("compress header: %w", err)
+	}
+
+	var dst io.Writer
+	if tee != nil {
+		dst = io.MultiWriter(h, zw, tee)
+	} else {
+		dst = io.MultiWriter(h, zw)
+	}
+	bp := copyBufs.Get().(*[]byte)
+	n, err := io.CopyBuffer(dst, io.LimitReader(f, size+1), *bp)
+	copyBufs.Put(bp)
+	if err != nil {
+		_ = zw.Close()
+		_ = tmp.Close()
+		return "", 0, err
+	}
+	if n != size {
+		_ = zw.Close()
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("file %s changed while reading", path)
+	}
+	if err := zw.Close(); err != nil {
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("finish compression: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("flush object: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, fmt.Errorf("close temp object: %w", err)
+	}
+
+	id := hex.EncodeToString(h.Sum(nil))
+	subDir := filepath.Join(objectsDir, id[:2])
+	dstPath := filepath.Join(subDir, id[2:])
+	if err := realDir(subDir); err != nil {
+		return "", 0, fmt.Errorf("store object %s: %w", id, err)
+	}
+	if valid, err := existingValid(objectsDir, id, TypeBlob, size); err != nil {
+		return "", 0, err
+	} else if valid {
+		return id, size, nil
+	}
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		return "", 0, fmt.Errorf("create object dir %s: %w", subDir, err)
+	}
+	if err := placeObject(objectsDir, id, TypeBlob, size, tmpPath, dstPath); err != nil {
+		return "", 0, err
+	}
+	tmpPath = ""
+	return id, size, nil
 }
 
 // Resolve expands a full 40-character hex ID or unique short prefix (4+ chars)
@@ -325,7 +505,7 @@ func newDecompressor(f io.Reader) (*decompressor, error) {
 type stream struct {
 	id    string
 	typ   Type
-	size  int
+	size  int64
 	body  io.Reader // at most size+1 bytes, so a lying header cannot run away
 	close func()
 }
@@ -372,12 +552,12 @@ func open(objectsDir, id string) (stream, error) {
 		done()
 		return stream{}, fmt.Errorf("%w: %s: %v", ErrCorrupt, fullID, err)
 	}
-	// size+1 wraps round for the largest int; no real object is that big.
-	return stream{fullID, typ, size, io.LimitReader(d.out, int64(size)+1), done}, nil
+	// size+1 wraps round for the largest int64; no real object is that big.
+	return stream{fullID, typ, size, io.LimitReader(d.out, size+1), done}, nil
 }
 
 // verify compares what was read against the header and the object's name.
-func (s stream) verify(n int, sum []byte) error {
+func (s stream) verify(n int64, sum []byte) error {
 	if n != s.size {
 		return fmt.Errorf("%w: %s: %v", ErrCorrupt, s.id, ErrSizeMismatch)
 	}
@@ -396,22 +576,47 @@ func Read(objectsDir, id string) (Object, error) {
 	}
 	defer s.close()
 
-	data, err := io.ReadAll(s.body)
+	capHint := min(s.size, 1<<20)
+	buf := bytes.NewBuffer(make([]byte, 0, capHint))
+	bp := copyBufs.Get().(*[]byte)
+	_, err = io.CopyBuffer(buf, s.body, *bp)
+	copyBufs.Put(bp)
 	if err != nil {
 		return Object{}, fmt.Errorf("%w: read %s: %v", ErrCorrupt, s.id, err)
 	}
+	data := buf.Bytes()
 	h := sha1.New()
 	h.Write(formatHeader(s.typ, s.size))
 	h.Write(data)
-	if err := s.verify(len(data), h.Sum(nil)); err != nil {
+	if err := s.verify(int64(len(data)), h.Sum(nil)); err != nil {
 		return Object{}, err
 	}
 	return Object{ID: s.id, Type: s.typ, Data: data}, nil
 }
 
-// Stat verifies an object like Read, without holding its contents in memory,
-// and returns its type and size.
-func Stat(objectsDir, id string) (Type, int, error) {
+// CopyBlob streams a blob object directly to dst in bounded memory, verifying
+// its type, length, and SHA-1 hash before returning nil.
+func CopyBlob(objectsDir, id string, dst io.Writer) error {
+	s, err := open(objectsDir, id)
+	if err != nil {
+		return err
+	}
+	defer s.close()
+	if s.typ != TypeBlob {
+		return fmt.Errorf("object %s is a %s, not a blob", s.id, s.typ)
+	}
+	h := sha1.New()
+	h.Write(formatHeader(s.typ, s.size))
+	bp := copyBufs.Get().(*[]byte)
+	n, err := io.CopyBuffer(io.MultiWriter(dst, h), s.body, *bp)
+	copyBufs.Put(bp)
+	if err != nil {
+		return fmt.Errorf("%w: read %s: %v", ErrCorrupt, s.id, err)
+	}
+	return s.verify(n, h.Sum(nil))
+}
+
+func stat64(objectsDir, id string) (Type, int64, error) {
 	s, err := open(objectsDir, id)
 	if err != nil {
 		return "", 0, err
@@ -420,14 +625,23 @@ func Stat(objectsDir, id string) (Type, int, error) {
 
 	h := sha1.New()
 	h.Write(formatHeader(s.typ, s.size))
-	n, err := io.Copy(h, s.body)
+	bp := copyBufs.Get().(*[]byte)
+	n, err := io.CopyBuffer(h, s.body, *bp)
+	copyBufs.Put(bp)
 	if err != nil {
 		return "", 0, fmt.Errorf("%w: read %s: %v", ErrCorrupt, s.id, err)
 	}
-	if err := s.verify(int(n), h.Sum(nil)); err != nil {
+	if err := s.verify(n, h.Sum(nil)); err != nil {
 		return "", 0, err
 	}
 	return s.typ, s.size, nil
+}
+
+// Stat verifies an object like Read, without holding its contents in memory,
+// and returns its type and size.
+func Stat(objectsDir, id string) (Type, int, error) {
+	typ, size, err := stat64(objectsDir, id)
+	return typ, int(size), err
 }
 
 func normalizePrefix(id string) (string, error) {

@@ -34,6 +34,22 @@ type Switch struct {
 	// Unstored holds, by ID, contents to write that are not in the object store
 	// yet. Only a preview has any; Apply needs them all stored.
 	Unstored map[string][]byte
+
+	checked         map[string]checkedFile // snapshots recorded by Check
+	checkedFoldCase bool
+}
+
+type checkedFile struct {
+	exists bool
+	size   int64
+	mtime  int64
+}
+
+func (s *Switch) checkKey(p string) string {
+	if s.checkedFoldCase {
+		return strings.ToLower(p)
+	}
+	return p
 }
 
 // PlanSwitch compares two lists of a commit's files. foldCase says that the
@@ -116,13 +132,10 @@ func windowsCanWrite(path string) bool {
 // Check makes sure that the switch can be made without losing anything. known
 // holds the committed versions a file it touches may be in: whatever is on disk
 // there has to be one of them. It writes nothing.
-func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool) error {
-	key := func(path string) string {
-		if foldCase {
-			return strings.ToLower(path)
-		}
-		return path
-	}
+func (s *Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool) error {
+	s.checked = make(map[string]checkedFile, len(s.Delete)+len(s.Write))
+	s.checkedFoldCase = foldCase
+	key := s.checkKey
 	versions := make(map[string][]index.Entry, len(known))
 	for _, e := range known {
 		versions[key(e.Path)] = append(versions[key(e.Path)], e)
@@ -131,7 +144,9 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 	emptied := make(map[string]bool) // folders that lose files
 	touched := make(map[string]bool, len(s.Delete)+len(s.Write))
 	for _, e := range s.Delete {
-		deleted[key(e.Path)], touched[key(e.Path)] = true, true
+		k := key(e.Path)
+		deleted[k], touched[k] = true, true
+		s.checked[k] = checkedFile{}
 		for i := range len(e.Path) {
 			if e.Path[i] == '/' {
 				emptied[key(e.Path[:i])] = true
@@ -139,7 +154,9 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 		}
 	}
 	for _, e := range s.Write {
-		touched[key(e.Path)] = true
+		k := key(e.Path)
+		touched[k] = true
+		s.checked[k] = checkedFile{}
 	}
 
 	// The files to compare with what is committed, in the order of their paths.
@@ -195,6 +212,7 @@ func (s Switch) Check(top, objectsDir string, known []index.Entry, foldCase bool
 				return fmt.Errorf("%s is in the way and is not committed", name)
 			}
 			files = append(files, found{name: name, full: full, info: info})
+			s.checked[key(name)] = checkedFile{exists: true, size: info.Size(), mtime: info.ModTime().UnixNano()}
 		}
 		return nil
 	}
@@ -263,11 +281,7 @@ func holds(full string, info os.FileInfo, versions []index.Entry) (bool, error) 
 	if len(versions) == 0 {
 		return false, nil
 	}
-	data, err := os.ReadFile(full)
-	if err != nil {
-		return false, err
-	}
-	id, err := object.Hash(object.TypeBlob, data)
+	id, _, err := object.HashFile(full)
 	if err != nil {
 		return false, err
 	}
@@ -301,7 +315,7 @@ func onlyDeleted(top, dir string, deleted map[string]bool, key func(string) stri
 // Apply makes the changes, after Check has passed, and returns entries for the
 // files it wrote. tmp is a spare path on the same disk, where each file is made
 // before it moves into place. Running it again finishes a run that was cut short.
-func (s Switch) Apply(top, objectsDir, tmp string) ([]index.Entry, error) {
+func (s *Switch) Apply(top, objectsDir, tmp string) ([]index.Entry, error) {
 	full := func(path string) string { return filepath.Join(top, filepath.FromSlash(path)) }
 	// Deletions first: they make way for a file that becomes a folder, a folder
 	// that becomes a file and a name that changes only its letter case.
@@ -322,8 +336,14 @@ func (s Switch) Apply(top, objectsDir, tmp string) ([]index.Entry, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := s.verifyUnchanged(e.Path, info); err != nil {
+			return nil, err
+		}
 		if err := os.Remove(full(e.Path)); err != nil {
 			return nil, err
+		}
+		if s.checked != nil {
+			s.checked[s.checkKey(e.Path)] = checkedFile{}
 		}
 		for dir := path.Dir(e.Path); dir != "."; dir = path.Dir(dir) {
 			if os.Remove(full(dir)) != nil {
@@ -340,14 +360,36 @@ func (s Switch) Apply(top, objectsDir, tmp string) ([]index.Entry, error) {
 	})
 	written := make([]index.Entry, 0, len(order))
 	for _, e := range order {
-		info, err := writeFile(top, objectsDir, tmp, e)
+		info, err := s.writeFile(top, objectsDir, tmp, e)
 		if err != nil {
 			return nil, fmt.Errorf("write %s: %w", e.Path, err)
 		}
 		e.Size, e.MTime = info.Size(), info.ModTime().UnixNano()
+		if s.checked != nil {
+			s.checked[s.checkKey(e.Path)] = checkedFile{exists: true, size: e.Size, mtime: e.MTime}
+		}
 		written = append(written, e)
 	}
 	return written, nil
+}
+
+// verifyUnchanged checks that a regular file observed during Check has not
+// been modified or created concurrently before Apply deletes or replaces it.
+func (s *Switch) verifyUnchanged(rel string, info os.FileInfo) error {
+	if s.checked == nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	snap, ok := s.checked[s.checkKey(rel)]
+	if !ok {
+		return nil
+	}
+	if !snap.exists {
+		return fmt.Errorf("%s appeared while switching, so it is left alone", rel)
+	}
+	if info.Size() != snap.size || info.ModTime().UnixNano() != snap.mtime {
+		return fmt.Errorf("%s changed while switching, so it is left alone", rel)
+	}
+	return nil
 }
 
 // otherName returns the name of what full opened, if that is not the name it
@@ -408,14 +450,7 @@ func shortFirst(a, b string) int {
 }
 
 // writeFile puts one committed file in place, whole or not at all.
-func writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) {
-	obj, err := object.Read(objectsDir, e.ID)
-	if err == nil && obj.Type != object.TypeBlob {
-		err = fmt.Errorf("object %s is a %s, not a blob", e.ID, obj.Type)
-	}
-	if err != nil {
-		return nil, err
-	}
+func (s *Switch) writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) {
 	// One folder at a time, so that nothing is made or written through a link.
 	dir := top
 	parts := strings.Split(e.Path, "/")
@@ -456,13 +491,16 @@ func writeFile(top, objectsDir, tmp string, e index.Entry) (os.FileInfo, error) 
 		return nil, err
 	}
 	defer os.Remove(tmp) // gone already unless something fails
-	_, err = f.Write(obj.Data)
+	err = object.CopyBlob(objectsDir, e.ID, f)
 	if err := errors.Join(err, f.Close()); err != nil {
 		return nil, err
 	}
 	readOnly := false
 	if info, err := os.Lstat(target); err == nil {
 		if err := ownName(target, info); err != nil {
+			return nil, err
+		}
+		if err := s.verifyUnchanged(e.Path, info); err != nil {
 			return nil, err
 		}
 		// Windows will not replace a read-only file.

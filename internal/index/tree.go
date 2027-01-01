@@ -80,9 +80,26 @@ func readTree(objectsDir string, children []object.TreeEntry, prefix string) ([]
 // base is the tree being built on, or "" for none. A blob it holds was checked
 // when that was committed, so it is only looked for and not read again.
 func WriteTree(objectsDir string, entries []Entry, base string) (string, error) {
-	held := heldBlobs(objectsDir, entries, base)
+	type encodedTree struct {
+		data []byte
+	}
+	var trees []encodedTree
+	folders := make(map[string]string) // the tree ID of each listed folder, by "a/b/"
+	rootID, err := buildTree(entries, "", func(prefix string, data []byte) (string, error) {
+		id, err := object.Hash(object.TypeTree, data)
+		if err != nil {
+			return "", err
+		}
+		folders[prefix] = id
+		trees = append(trees, encodedTree{data: data})
+		return id, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	held := heldBlobs(objectsDir, entries, base, folders)
 	// The list is untrusted: every blob must be there, intact and a blob.
-	err := object.Each(len(entries), func(i int) error {
+	err = object.Each(len(entries), func(i int) error {
 		e := entries[i]
 		if held[e.ID] && !object.Unwritten(objectsDir, e.ID) {
 			return nil
@@ -99,28 +116,24 @@ func WriteTree(objectsDir string, entries []Entry, base string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	return buildTree(entries, "", func(_ string, data []byte) (string, error) {
-		return object.Write(objectsDir, object.TypeTree, data)
-	})
+	// Write trees deepest-first (already ordered by buildTree). object.Write
+	// verifies existing tree files and repairs any damaged copy on disk.
+	for _, t := range trees {
+		if _, err := object.Write(objectsDir, object.TypeTree, t.data); err != nil {
+			return "", err
+		}
+	}
+	return rootID, nil
 }
 
 // heldBlobs returns blobs among entries that the tree base is known to hold. A
 // folder whose tree would be the same as in base holds all it did and is not
 // read, so only changed folders cost anything. A blob missed here, or under a
 // tree that cannot be read, is read in full by the caller.
-func heldBlobs(objectsDir string, entries []Entry, base string) map[string]bool {
+func heldBlobs(objectsDir string, entries []Entry, base string, folders map[string]string) map[string]bool {
 	held := make(map[string]bool)
 	if base == "" {
 		return held
-	}
-	folders := make(map[string]string) // the tree of each listed folder, by "a/b/"
-	_, err := buildTree(entries, "", func(prefix string, data []byte) (string, error) {
-		id, err := object.Hash(object.TypeTree, data)
-		folders[prefix] = id
-		return id, err
-	})
-	if err != nil {
-		return held // writing the trees will report it
 	}
 	var look func(treeID, prefix string)
 	look = func(treeID, prefix string) {
