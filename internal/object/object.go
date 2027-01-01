@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/Nishanth1812/grove/internal/repo"
 )
@@ -198,6 +200,34 @@ func Unwritten(objectsDir, id string) bool {
 // Reset clears all of one, an earlier error included.
 var compressors = sync.Pool{New: func() any { return zlib.NewWriter(io.Discard) }}
 
+// writeLocks serializes concurrent writes to the same object ID within a
+// process (for example, `grove add .` hashing many identical files in parallel),
+// preventing Windows sharing violations between concurrent renames and reads.
+var writeLocks [64]sync.Mutex
+
+func lockObjectID(id string) func() {
+	var h byte
+	for i := 0; i < len(id); i++ {
+		h = h*31 + id[i]
+	}
+	mu := &writeLocks[h&63]
+	mu.Lock()
+	return mu.Unlock
+}
+
+// openObjectFile opens an object file for reading, briefly retrying Windows
+// sharing violations caused by concurrent renames or antivirus scanners.
+func openObjectFile(path string) (*os.File, error) {
+	const sharingViolation = syscall.Errno(32)
+	for wait := time.Millisecond; ; wait *= 2 {
+		f, err := os.Open(path)
+		if err == nil || runtime.GOOS != "windows" || !errors.Is(err, sharingViolation) || wait > time.Second {
+			return f, err
+		}
+		time.Sleep(wait)
+	}
+}
+
 // existingValid reports whether dst already holds an intact object matching
 // id, objType and size. A missing, empty or corrupt file returns false so the
 // caller writes a fresh, verified copy.
@@ -255,6 +285,8 @@ func Write(objectsDir string, objType Type, data []byte) (string, error) {
 
 	subDir := filepath.Join(objectsDir, id[:2])
 	dst := filepath.Join(subDir, id[2:])
+	unlock := lockObjectID(id)
+	defer unlock()
 	if err := realDir(subDir); err != nil {
 		return "", fmt.Errorf("store object %s: %w", id, err)
 	}
@@ -395,6 +427,8 @@ func WriteBlob(objectsDir, path string, tee io.Writer) (string, int64, error) {
 	id := hex.EncodeToString(h.Sum(nil))
 	subDir := filepath.Join(objectsDir, id[:2])
 	dstPath := filepath.Join(subDir, id[2:])
+	unlock := lockObjectID(id)
+	defer unlock()
 	if err := realDir(subDir); err != nil {
 		return "", 0, fmt.Errorf("store object %s: %w", id, err)
 	}
@@ -523,7 +557,7 @@ func open(objectsDir, id string) (stream, error) {
 	}
 
 	// No link checks on reading: whatever is opened must still hash to fullID.
-	f, err := os.Open(filepath.Join(objectsDir, fullID[:2], fullID[2:]))
+	f, err := openObjectFile(filepath.Join(objectsDir, fullID[:2], fullID[2:]))
 	if errors.Is(err, os.ErrNotExist) {
 		return stream{}, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
