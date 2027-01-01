@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/merge"
@@ -98,13 +102,23 @@ func runStatus(c *cli, args []string) error {
 	switch {
 	case asJSON:
 		report.add(withConflicts(st, conflicts))
-		return writeJSON(c.stdout, report)
+		return ignoreBrokenPipe(writeJSON(c.stdout, report))
 	case short:
-		printShortStatus(c, withConflicts(st, conflicts))
+		buf := bufio.NewWriter(c.stdout)
+		err := printShortStatus(buf, withConflicts(st, conflicts))
+		return ignoreBrokenPipe(errors.Join(err, buf.Flush()))
 	default:
-		printStatus(c, head, st, conflicts)
+		buf := bufio.NewWriter(c.stdout)
+		err := printStatus(buf, head, st, conflicts, merging)
+		return ignoreBrokenPipe(errors.Join(err, buf.Flush()))
 	}
-	return nil
+}
+
+func ignoreBrokenPipe(err error) error {
+	if errors.Is(err, syscall.EPIPE) {
+		return nil
+	}
+	return err
 }
 
 func capital(s string) string {
@@ -129,31 +143,42 @@ func withConflicts(st worktree.Status, conflicts []merge.Conflict) worktree.Stat
 }
 
 // printShortStatus writes the layout of "git status --porcelain".
-func printShortStatus(c *cli, st worktree.Status) {
+func printShortStatus(w io.Writer, st worktree.Status) error {
 	for _, change := range st.Changes {
-		fmt.Fprintf(c.stdout, "%c%c %s\n", change.Staged, change.Unstaged, quotePath(change.Path, true))
+		if _, err := fmt.Fprintf(w, "%c%c %s\n", change.Staged, change.Unstaged, quotePath(change.Path, true)); err != nil {
+			return err
+		}
 	}
 	for _, path := range st.Untracked {
-		fmt.Fprintf(c.stdout, "?? %s\n", quotePath(path, true))
+		if _, err := fmt.Fprintf(w, "?? %s\n", quotePath(path, true)); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func printStatus(c *cli, head refs.Head, st worktree.Status, conflicts []merge.Conflict) {
+func printStatus(w io.Writer, head refs.Head, st worktree.Status, conflicts []merge.Conflict, merging bool) error {
+	var err error
+	write := func(format string, args ...any) {
+		if err == nil {
+			_, err = fmt.Fprintf(w, format, args...)
+		}
+	}
 	if head.Branch == "" {
-		fmt.Fprintf(c.stdout, "HEAD detached at %s\n", head.ID[:7])
+		write("HEAD detached at %s\n", head.ID[:7])
 	} else {
-		fmt.Fprintf(c.stdout, "On branch %s\n", head.Branch)
+		write("On branch %s\n", head.Branch)
 	}
 	if head.ID == "" {
-		fmt.Fprint(c.stdout, "\nNo commits yet\n")
+		write("\nNo commits yet\n")
 	}
 
 	unmerged := make(map[string]bool, len(conflicts))
 	if len(conflicts) > 0 {
-		fmt.Fprint(c.stdout, "\nUnmerged paths:\n")
+		write("\nUnmerged paths:\n")
 		for _, k := range conflicts {
 			unmerged[k.Path] = true
-			fmt.Fprintf(c.stdout, "\t%-17s%s\n", conflictWords[k.Code]+":", quotePath(k.Path, false))
+			write("\t%-17s%s\n", conflictWords[k.Code]+":", quotePath(k.Path, false))
 		}
 	}
 	group := func(title string, side func(worktree.Change) byte) {
@@ -161,25 +186,26 @@ func printStatus(c *cli, head refs.Head, st worktree.Status, conflicts []merge.C
 		for _, change := range st.Changes {
 			if word, ok := words[side(change)]; ok && !unmerged[change.Path] {
 				if title != "" {
-					fmt.Fprintf(c.stdout, "\n%s:\n", title)
+					write("\n%s:\n", title)
 					title = ""
 				}
-				fmt.Fprintf(c.stdout, "\t%-10s%s\n", word, quotePath(change.Path, false))
+				write("\t%-10s%s\n", word, quotePath(change.Path, false))
 			}
 		}
 	}
 	group("Changes to be committed", func(change worktree.Change) byte { return change.Staged })
 	group("Changes not staged for commit", func(change worktree.Change) byte { return change.Unstaged })
 	if len(st.Untracked) > 0 {
-		fmt.Fprint(c.stdout, "\nUntracked files:\n")
+		write("\nUntracked files:\n")
 		for _, path := range st.Untracked {
-			fmt.Fprintf(c.stdout, "\t%s\n", quotePath(path, false))
+			write("\t%s\n", quotePath(path, false))
 		}
 	}
 
-	if len(st.Changes) == 0 && len(st.Untracked) == 0 && len(conflicts) == 0 {
-		fmt.Fprint(c.stdout, "\nnothing to commit, working tree clean\n")
+	if !merging && len(st.Changes) == 0 && len(st.Untracked) == 0 && len(conflicts) == 0 {
+		write("\nnothing to commit, working tree clean\n")
 	}
+	return err
 }
 
 // quotePath writes a path as Git does with core.quotepath off, so that each line

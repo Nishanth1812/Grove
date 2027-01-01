@@ -328,3 +328,14 @@ func TestCheckNewBranchRefusesANameTooLongForTheDisk(t *testing.T) {
 		}
 	}
 }
+
+func TestLeftoverTempFileDoesNotBlockBranchCreation(t *testing.T) {
+	r := newRepo(t)
+	tmpDir := r.Path("refs", "heads", "test")
+	must(t, os.MkdirAll(tmpDir, 0o755))
+	must(t, os.WriteFile(filepath.Join(tmpDir, ".tmp-123"), nil, 0o644))
+	must(t, refs.CreateBranch(r, "test", idA))
+	if got := readFile(t, r.Path("refs", "heads", "test")); got != idA+"\n" {
+		t.Fatalf("branch file = %q", got)
+	}
+}

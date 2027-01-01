@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -100,6 +101,9 @@ func (l *Locator) Locate(target string) (string, os.FileInfo, error) {
 			return strings.Join(parts, "/"), nil, nil
 		}
 		if err != nil {
+			if runtime.GOOS == "windows" && strings.ContainsAny(part, "*?") {
+				return "", nil, fmt.Errorf("%s contains wildcard characters; Grove does not expand wildcards itself (pass file or folder paths)", target)
+			}
 			return "", nil, err
 		}
 		if parts[i], err = l.nameOnDisk(dir, part, info); err != nil {
@@ -277,6 +281,13 @@ func isRepository(name string) bool {
 
 func walk(top, dir string, here folder, ig Ignore, listed Listed, warn io.Writer, inIgnored bool) ([]File, error) {
 	if here.err != nil {
+		if dir != "" && errors.Is(here.err, fs.ErrPermission) {
+			info := func() (os.FileInfo, error) { return os.Lstat(filepath.Join(top, filepath.FromSlash(dir))) }
+			if listed.dirs.find(top, dir, info) == "" {
+				fmt.Fprintf(warn, "warning: skipping unreadable folder %s: %v\n", dir, here.err)
+				return nil, nil
+			}
+		}
 		return nil, here.err
 	}
 

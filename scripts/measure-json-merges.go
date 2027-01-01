@@ -164,11 +164,14 @@ func gitMerge(dir string, versions [3][]byte) (merged []byte, conflicted bool) {
 		}
 	}
 	out, err := exec.Command("git", "merge-file", "-q", "-p", names[1], names[0], names[2]).Output()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		log.Fatal(err)
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() <= 0 || exit.ExitCode() > 127 {
+			log.Fatalf("git merge-file failed: %v", err)
+		}
+		return out, true
 	}
-	return out, err != nil
+	return out, false
 }
 
 func groveMerge(path string, versions [3][]byte) (merged []byte, conflicted bool) {
@@ -194,8 +197,18 @@ func against(got, committed []byte) string {
 	if bytes.Equal(got, committed) {
 		return "identical"
 	}
-	var a, b any
-	if json.Unmarshal(got, &a) == nil && json.Unmarshal(committed, &b) == nil && reflect.DeepEqual(a, b) {
+	decode := func(data []byte) (any, error) {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		return v, nil
+	}
+	a, errA := decode(got)
+	b, errB := decode(committed)
+	if errA == nil && errB == nil && reflect.DeepEqual(a, b) {
 		return "same values"
 	}
 	return "different"

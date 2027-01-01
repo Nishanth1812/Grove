@@ -1014,3 +1014,15 @@ func TestAddWarnsWhenStagingUntouchedConflictMarkers(t *testing.T) {
 		t.Fatalf("expected warning about conflict markers, got stderr=%q", res.Stderr)
 	}
 }
+
+func TestAddReportsHelpfulErrorForWildcardsOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows wildcard test")
+	}
+	e := initEnv(t)
+	e.WriteFile("a.go", []byte("package a\n"))
+	res := e.RunGrove("add", "*.go")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "wildcard") {
+		t.Fatalf("expected wildcard hint, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+}

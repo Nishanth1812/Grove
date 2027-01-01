@@ -415,11 +415,12 @@ func TestCheckoutTargets(t *testing.T) {
 			t.Errorf("switched to %s", id)
 		}
 	}
-	// A branch named like an ID is still a branch to checkout.
+	// A full 40-digit ID always resolves the object, even if a branch has the
+	// same name (matching rev-parse and USAGE.md).
 	e.MustRunGrove("branch", other)
 	e.MustRunGrove("checkout", other)
-	if got := string(e.ReadFile(".grove/HEAD")); got != "ref: refs/heads/"+other+"\n" {
-		t.Fatalf("HEAD = %q", got)
+	if got := string(e.ReadFile(".grove/HEAD")); got != other+"\n" {
+		t.Fatalf("HEAD = %q, want detached %s", got, other)
 	}
 }
 
@@ -431,4 +432,19 @@ func TestCheckoutUndoesAHalfDoneSwitchFromADetachedHead(t *testing.T) {
 		t.Fatalf("third is where HEAD is, so it undoes: %s", res.Stderr)
 	}
 	matches(t, e, "")
+}
+
+func TestCheckoutNewBranchNormalizesCaseOnDisk(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	e := initEnv(t)
+	e.WriteFile("a", []byte("a\n"))
+	commitAll(e, "one")
+	e.MustRunGrove("branch", "feature/a")
+	e.MustRunGrove("checkout", "-b", "Feature/b")
+	if got := string(e.ReadFile(".grove/HEAD")); got != "ref: refs/heads/feature/b\n" {
+		t.Fatalf("HEAD = %q, want ref: refs/heads/feature/b", got)
+	}
+	if out := e.MustRunGrove("branch").Stdout; !strings.Contains(out, "* feature/b\n") {
+		t.Fatalf("branch list missing active marker:\n%s", out)
+	}
 }

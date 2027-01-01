@@ -57,8 +57,13 @@ func runLog(c *cli, args []string) error {
 	var reports []commitReport // gathered for --json, which is one list
 	// A write for each line is most of the time of a long log. The newest commit
 	// is shown at once, and the rest before this returns, so before any error.
-	// Failing to write is no failure, as for other commands: a pager was closed.
 	out := bufio.NewWriter(c.stdout)
+	var writeErr error
+	recordWriteErr := func(err error) {
+		if writeErr == nil && err != nil {
+			writeErr = ignoreBrokenPipe(err)
+		}
+	}
 	defer func() { _ = out.Flush() }()
 
 	for len(queue) > 0 {
@@ -75,12 +80,13 @@ func runLog(c *cli, args []string) error {
 			reports = append(reports, newCommitReport(current, commit))
 		} else {
 			if !first {
-				fmt.Fprintln(out)
+				_, err := fmt.Fprintln(out)
+				recordWriteErr(err)
 			}
-			printCommit(out, current, commit)
+			recordWriteErr(printCommit(out, current, commit))
 			if first {
 				first = false
-				_ = out.Flush()
+				recordWriteErr(out.Flush())
 			}
 		}
 
@@ -98,31 +104,39 @@ func runLog(c *cli, args []string) error {
 	}
 
 	if asJSON {
-		return writeJSON(c.stdout, reports)
+		return ignoreBrokenPipe(writeJSON(c.stdout, reports))
 	}
-	return nil
+	recordWriteErr(out.Flush())
+	return writeErr
 }
 
-func printCommit(w io.Writer, id string, commit object.Commit) {
-	fmt.Fprintf(w, "commit %s\n", id)
-	if len(commit.Parents) > 1 {
-		fmt.Fprint(w, "Merge:")
-		for _, p := range commit.Parents {
-			fmt.Fprintf(w, " %s", p[:7])
+func printCommit(w io.Writer, id string, commit object.Commit) error {
+	var err error
+	write := func(format string, args ...any) {
+		if err == nil {
+			_, err = fmt.Fprintf(w, format, args...)
 		}
-		fmt.Fprintln(w)
 	}
-	fmt.Fprintf(w, "Author: %s <%s>\n", commit.Author.Name, commit.Author.Email)
-	fmt.Fprintf(w, "Date:   %s\n\n", commit.Author.When.Format(logDateLayout))
+	write("commit %s\n", id)
+	if len(commit.Parents) > 1 {
+		write("Merge:")
+		for _, p := range commit.Parents {
+			write(" %s", p[:7])
+		}
+		write("\n")
+	}
+	write("Author: %s <%s>\n", commit.Author.Name, commit.Author.Email)
+	write("Date:   %s\n\n", commit.Author.When.Format(logDateLayout))
 
 	msg := strings.TrimSuffix(commit.Message, "\n")
 	for _, line := range strings.Split(msg, "\n") {
 		if line == "" {
-			fmt.Fprintln(w)
+			write("    \n")
 		} else {
-			fmt.Fprintf(w, "    %s\n", line)
+			write("    %s\n", line)
 		}
 	}
+	return err
 }
 
 // readCommit loads and parses the commit stored under a full or short ID.

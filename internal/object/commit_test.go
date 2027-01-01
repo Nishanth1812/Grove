@@ -207,3 +207,23 @@ func TestParseTZOffsetRefusesExtraSigns(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeCommitTrimsSignatureWhitespace(t *testing.T) {
+	when := time.Unix(1700000000, 0).UTC()
+	raw, err := object.EncodeCommit(object.Commit{
+		Tree:      "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+		Author:    object.Signature{Name: " Jane ", Email: " jane@example.com ", When: when},
+		Committer: object.Signature{Name: " Jane ", Email: " jane@example.com ", When: when},
+		Message:   "hi\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := object.DecodeCommit(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Author.Name != "Jane" || got.Author.Email != "jane@example.com" {
+		t.Fatalf("got author %+v", got.Author)
+	}
+}

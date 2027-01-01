@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 
 	"github.com/Nishanth1812/grove/internal/repo"
@@ -19,9 +21,12 @@ func runLsFiles(c *cli, args []string) error {
 	if err != nil {
 		return err
 	}
+	out := bufio.NewWriter(c.stdout)
 	for _, e := range entries {
 		// The 0 is Git's stage column, used only during merge conflicts.
-		fmt.Fprintf(c.stdout, "%s %s 0\t%s\n", e.Mode, e.ID, quotePath(e.Path, false))
+		if _, err := fmt.Fprintf(out, "%s %s 0\t%s\n", e.Mode, e.ID, quotePath(e.Path, false)); err != nil {
+			return ignoreBrokenPipe(errors.Join(err, out.Flush()))
+		}
 	}
-	return nil
+	return ignoreBrokenPipe(out.Flush())
 }

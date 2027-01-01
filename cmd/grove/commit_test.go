@@ -154,7 +154,7 @@ func TestLogPrintsChainNewestFirst(t *testing.T) {
 	if !strings.Contains(out, "+0530") {
 		t.Fatalf("expected stored timezone +0530 in Date output:\n%s", out)
 	}
-	if !strings.Contains(out, "    Second commit\n\n    More details\n") {
+	if !strings.Contains(out, "    Second commit\n    \n    More details\n") {
 		t.Fatalf("expected indented multi-line message in log output:\n%s", out)
 	}
 }
@@ -398,6 +398,7 @@ func TestLogFollowsEveryParentAsGit(t *testing.T) {
 	commit := func(date string, args ...string) string {
 		for _, e := range []*testutil.Env{p.grove, p.git} {
 			e.SetEnv("GROVE_AUTHOR_DATE", date+" +0000")
+			e.SetEnv("GROVE_COMMITTER_DATE", date+" +0000")
 			e.SetEnv("GIT_AUTHOR_DATE", date+" +0000")
 			e.SetEnv("GIT_COMMITTER_DATE", date+" +0000")
 			e.SetEnv("GIT_AUTHOR_NAME", "Grove User")
@@ -508,4 +509,20 @@ func TestCommitRepairsDamagedExistingTree(t *testing.T) {
 	env.MustRunGrove("add", "b.txt")
 	env.MustRunGrove("commit", "-m", "second")
 	env.MustRunGrove("status")
+}
+
+func TestAuthorDateDoesNotOverrideCommitterDate(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("a.txt", []byte("one\n"))
+	env.MustRunGrove("add", "a.txt")
+	env.SetEnv("GROVE_AUTHOR_DATE", "1500000000 +0000")
+	id := strings.TrimSpace(env.MustRunGrove("commit", "-m", "one", "-m", "two").Stdout)
+	body := env.MustRunGrove("cat-file", "-p", id).Stdout
+	if !strings.Contains(body, "author Grove User <user@example.com> 1500000000 +0000\n") {
+		t.Fatalf("unexpected author line:\n%s", body)
+	}
+	if strings.Contains(body, "committer Grove User <user@example.com> 1500000000 +0000\n") {
+		t.Fatalf("committer date inherited author date:\n%s", body)
+	}
 }
