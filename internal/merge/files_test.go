@@ -73,6 +73,16 @@ func TestFiles(t *testing.T) {
 		"added differently": {nil, []string{"f=2\n"}, []string{"f=3\n"},
 			"f=<<<<<<< HEAD\n2\n||||||| abc1234\n=======\n3\n>>>>>>> side\n", "f=2\n", "AA f"},
 		"a folder emptied by them": {[]string{"d/a=1"}, []string{"d/a=1"}, []string{"d=2"}, "d=2", "", ""},
+		"JSON keys": {[]string{`f.JSON={"a":1}`}, []string{`f.JSON={"a":1,"b":2}`}, []string{`f.JSON={"a":1,"c":3}`},
+			`f.JSON={"a":1,"b":2,"c":3}`, "", ""},
+		"JSON keys in a file of another kind": {[]string{`f={"a":1}`}, []string{`f={"a":2}`}, []string{`f={"a":3}`},
+			"f=<<<<<<< HEAD\n{\"a\":2}\n||||||| abc1234\n{\"a\":1}\n=======\n{\"a\":3}\n>>>>>>> side\n", `f={"a":2}`, "UU f"},
+		"JSON key clash": {[]string{`f.json={"a":1}`}, []string{`f.json={"a":2}`}, []string{`f.json={"a":3}`},
+			"f.json=<<<<<<< HEAD\n{\"a\":2}\n||||||| abc1234\n{\"a\":1}\n=======\n{\"a\":3}\n>>>>>>> side\n", `f.json={"a":2}`, "UU f.json"},
+		"JSON clash that lines miss": {[]string{"f.json=[\n1,\n2,\n3\n]"}, []string{"f.json=[\n0,\n2,\n3\n]"}, []string{"f.json=[\n1,\n2,\n4\n]"},
+			"f.json=[\n0,\n2,\n3\n]", "", "UU f.json"},
+		"JSON added twice": {nil, []string{`f.json={"a":2}`}, []string{`f.json={"b":3}`},
+			"f.json=<<<<<<< HEAD\n{\"a\":2}\n||||||| abc1234\n=======\n{\"b\":3}\n>>>>>>> side\n", `f.json={"a":2}`, "AA f.json"},
 	} {
 		res, err := merge.Files(merge.Blobs{Dir: objects}, version(t, objects, c.base...), version(t, objects, c.ours...), version(t, objects, c.theirs...), labels)
 		if err != nil {

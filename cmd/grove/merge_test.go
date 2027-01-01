@@ -617,3 +617,231 @@ func TestMergeWithTwoCommonAncestorsMatchesGit(t *testing.T) {
 		p.same("after the merge")
 	})
 }
+
+// Grove merges a JSON file by its keys, so it parts from Git here.
+func TestMergeJSONByKey(t *testing.T) {
+	t.Parallel()
+	const base = "{\n  \"a\": 1\n}\n"
+	p := sides(t,
+		map[string]string{"f.json": base},
+		map[string]string{"f.json": "{\n  \"a\": 1,\n  \"b\": 2\n}\n"},
+		map[string]string{"f.json": "{\n  \"a\": 1,\n  \"c\": 3\n}\n"})
+	if res := p.git.RunGit("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("Git merged it cleanly")
+	}
+	if got := output(p.grove, "merge", "--preview", "side"); !strings.Contains(got, "modified:  f.json") {
+		t.Errorf("preview:\n%s", got)
+	}
+	p.grove.MustRunGrove("merge", "side")
+	const want = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}\n"
+	if got := contents(t, p.grove, "f.json"); got != want {
+		t.Errorf("merged: %q", got)
+	}
+	assertNoMerge(t, p.grove)
+}
+
+// Lines that merge can still hold one key changed two ways: our file stays, the
+// key is named, and resolving, aborting and finishing work as for any conflict.
+func TestMergeJSONKeyClash(t *testing.T) {
+	t.Parallel()
+	const ours = "{\"list\": [\n0,\n2,\n3\n]}\n"
+	p := sides(t,
+		map[string]string{"f.json": "{\"list\": [\n1,\n2,\n3\n]}\n"},
+		map[string]string{"f.json": ours},
+		map[string]string{"f.json": "{\"list\": [\n1,\n2,\n4\n]}\n"})
+	res := p.grove.RunGrove("merge", "side")
+	if res.ExitCode == 0 || !strings.Contains(res.Stdout, `CONFLICT (content): f.json: both sides changed "list" differently; ours is kept`) {
+		t.Fatalf("expected a conflict: %d %q %q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if got := contents(t, p.grove, "f.json"); got != ours {
+		t.Errorf("our file changed: %q", got)
+	}
+	if got := output(p.grove, "status", "--short"); !strings.Contains(got, "UU f.json") {
+		t.Errorf("status: %q", got)
+	}
+	p.grove.MustRunGrove("merge", "--abort")
+	assertNoMerge(t, p.grove)
+	p.grove.RunGrove("merge", "side")
+	p.grove.MustRunGrove("add", "f.json")
+	p.grove.MustRunGrove("commit")
+	assertNoMerge(t, p.grove)
+}
+
+func contents(t *testing.T, env *testutil.Env, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(env.Dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestMergeAbortRepairsDamagedBackupBlob(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("a", []byte("start\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "topic")
+	e.WriteFile("a", []byte("theirs\n"))
+	commitAll(e, "topic")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("a", []byte("ours\n"))
+	commitAll(e, "mine")
+
+	if res := e.RunGrove("merge", "topic"); res.ExitCode == 0 {
+		t.Fatal("expected conflict")
+	}
+	e.WriteFile("a", []byte("my resolution\n"))
+	e.MustRunGrove("add", "a")
+	oid := output(e, "hash-object", "a")
+
+	// Simulate disk corruption of the stored resolution blob before aborting.
+	objPath := filepath.Join(e.Dir, ".grove", "objects", oid[:2], oid[2:])
+	raw, err := os.ReadFile(objPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(objPath, raw[:6], 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e.MustRunGrove("merge", "--abort")
+	if got := contents(t, e, "a"); got != "ours\n" {
+		t.Fatalf("after abort, a = %q", got)
+	}
+	// Both cat-file and undo must recover the user's resolution intact.
+	if got := e.MustRunGrove("cat-file", "-p", oid).Stdout; got != "my resolution\n" {
+		t.Fatalf("cat-file recovered %q", got)
+	}
+	e.MustRunGrove("undo")
+	if got := contents(t, e, "a"); got != "my resolution\n" {
+		t.Fatalf("after undo, a = %q", got)
+	}
+}
+
+func TestMergeAbortRefusesCorruptStagedOnlyBackup(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("a", []byte("start\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "topic")
+	e.WriteFile("a", []byte("theirs\n"))
+	commitAll(e, "topic")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("a", []byte("ours\n"))
+	commitAll(e, "mine")
+
+	if res := e.RunGrove("merge", "topic"); res.ExitCode == 0 {
+		t.Fatal("expected conflict")
+	}
+	e.WriteFile("a", []byte("staged only resolution\n"))
+	e.MustRunGrove("add", "a")
+	oid := output(e, "hash-object", "a")
+	// Restore working tree to ours so s.Keep is not called for a, making oid staged-only.
+	e.WriteFile("a", []byte("ours\n"))
+	objPath := filepath.Join(e.Dir, ".grove", "objects", oid[:2], oid[2:])
+	if err := os.WriteFile(objPath, []byte("corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := e.RunGrove("merge", "--abort")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "cannot keep") {
+		t.Fatalf("expected refusal on corrupt staged-only object, got exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+}
+
+func TestInterruptedMergeAbortReportsAbortRecovery(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("a", []byte("start\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "side")
+	e.WriteFile("a", []byte("theirs\n"))
+	commitAll(e, "side")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("a", []byte("ours\n"))
+	commitAll(e, "mine")
+
+	if res := e.RunGrove("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("expected conflict")
+	}
+	// Simulate interruption during merge --abort.
+	e.WriteFile(".grove/CHECKOUT", []byte("abort\n"))
+
+	st := e.MustRunGrove("status").Stdout
+	if !strings.Contains(st, "merge abort was cut short") || !strings.Contains(st, "grove merge --abort") {
+		t.Fatalf("status did not report interrupted abort:\n%s", st)
+	}
+	if res := e.RunGrove("merge", "side"); res.ExitCode == 0 || !strings.Contains(res.Stderr, "merge abort was cut short") {
+		t.Fatalf("merge side should point to --abort: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	e.MustRunGrove("merge", "--abort")
+	if exists(e, ".grove/CHECKOUT") || exists(e, ".grove/MERGE_HEAD") {
+		t.Fatal("abort state not cleaned up")
+	}
+}
+
+func TestCrissCrossMergeWithHistoricalFileVsFolderSucceeds(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("base", []byte("base\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("branch", "side")
+
+	// Main creates file "d", side creates folder "d/x".
+	e.WriteFile("d", []byte("file\n"))
+	m1 := commitAll(e, "M1")
+	e.MustRunGrove("checkout", "side")
+	e.WriteFile("d/x", []byte("child\n"))
+	s1 := commitAll(e, "S1")
+	if err := os.RemoveAll(filepath.Join(e.Dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(e, "S2")
+	e.MustRunGrove("merge", m1)
+	if err := os.Remove(filepath.Join(e.Dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(e, "S3")
+
+	e.MustRunGrove("checkout", "main")
+	if err := os.Remove(filepath.Join(e.Dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(e, "M2")
+	e.MustRunGrove("merge", s1)
+	if err := os.RemoveAll(filepath.Join(e.Dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(e, "M3")
+
+	// Both tips are identical; merge preview and merge must succeed.
+	e.MustRunGrove("merge", "--preview", "side")
+	e.MustRunGrove("merge", "side")
+	assertNoMerge(t, e)
+}
+
+func TestRefusedMergeWritesNoStrayObjects(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("base", []byte("base\n"))
+	e.WriteFile("d", []byte("a\nb\nc\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "side")
+	e.WriteFile("d", []byte("a\nb\nother\n"))
+	commitAll(e, "side")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("d", []byte("mine\nb\nc\n"))
+	commitAll(e, "main")
+
+	// Dirty working tree must refuse merge without creating merged blob objects.
+	e.WriteFile("base", []byte("dirty\n"))
+	before, _ := filepath.Glob(filepath.Join(e.Dir, ".grove", "objects", "??", "*"))
+	if res := e.RunGrove("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("expected dirty merge refusal")
+	}
+	after, _ := filepath.Glob(filepath.Join(e.Dir, ".grove", "objects", "??", "*"))
+	if len(after) != len(before) {
+		t.Fatalf("refused merge wrote %d stray objects", len(after)-len(before))
+	}
+}

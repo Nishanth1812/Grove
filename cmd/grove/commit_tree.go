@@ -135,7 +135,7 @@ func buildSignatures(cfg repo.Config) (object.Signature, object.Signature, error
 		authorTime = t
 	}
 
-	committerTime := authorTime
+	committerTime := now
 	if v := os.Getenv("GROVE_COMMITTER_DATE"); v != "" {
 		t, err := object.ParseGitDate(v)
 		if err != nil {

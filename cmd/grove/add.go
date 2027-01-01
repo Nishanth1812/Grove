@@ -61,12 +61,16 @@ func runAdd(c *cli, args []string) error {
 	listed := func(rel string) bool {
 		return slices.ContainsFunc(before, func(e index.Entry) bool { return under(e.Path, rel) })
 	}
+	foldCase := worktree.FoldsCase(r.GroveDir)
+	loc := worktree.NewLocator(r.WorkTree)
 	// Every argument is checked before anything is stored, and the list is
 	// rebuilt once, however many there are.
 	var targets []target
 	var files []string
+	explicit := make(map[string]bool)
+	knownInfo := make(map[string]os.FileInfo)
 	for _, arg := range args {
-		rel, info, err := worktree.Locate(r.WorkTree, c.resolvePath(arg))
+		rel, info, err := loc.Locate(c.resolvePath(arg))
 		if err != nil {
 			return err
 		}
@@ -76,13 +80,21 @@ func runAdd(c *cli, args []string) error {
 		switch {
 		case info == nil:
 			if !listed(rel) {
-				// The list may spell a folder as it was before a change of letter case.
+				// The list may spell a file or folder as it was before a change of letter case.
 				typed, err := worktree.Rel(r.WorkTree, c.resolvePath(arg))
 				if err != nil {
 					return err
 				}
-				if rel = filepath.ToSlash(typed); !listed(rel) {
-					return fmt.Errorf("%s did not match any files; grove status lists what can be added", arg)
+				rel = filepath.ToSlash(typed)
+				if !listed(rel) {
+					if foldCase {
+						if match, ok := matchListedFolded(before, rel); ok {
+							rel = match
+						}
+					}
+					if !listed(rel) {
+						return fmt.Errorf("%s did not match any files; grove status lists what can be added", arg)
+					}
 				}
 			}
 		case info.IsDir():
@@ -95,13 +107,33 @@ func runAdd(c *cli, args []string) error {
 			}
 		case info.Mode().IsRegular():
 			files = append(files, rel)
+			explicit[rel] = true
+			knownInfo[rel] = info
 		default:
 			return fmt.Errorf("%s is not a regular file or folder", arg)
 		}
 		targets = append(targets, target{rel, info != nil, info != nil && info.IsDir()})
 	}
 	slices.Sort(files)
-	if entries, err = stage(r, entries, targets, slices.Compact(files), c.stderr); err != nil {
+	conflicts, err := refs.ReadConflicts(r)
+	if err != nil {
+		return err
+	}
+	conflictPaths := make(map[string]bool, len(conflicts))
+	for _, k := range conflicts {
+		if foldCase {
+			conflictPaths[strings.ToLower(k.Path)] = true
+		} else {
+			conflictPaths[k.Path] = true
+		}
+	}
+	if entries, err = stageFiles(r, entries, targets, slices.Compact(files), stageOpts{
+		loc:           loc,
+		foldCase:      foldCase,
+		explicit:      explicit,
+		knownInfo:     knownInfo,
+		conflictPaths: conflictPaths,
+	}, c.stderr); err != nil {
 		return err
 	}
 	if err := index.Write(r.Path(index.FileName), entries); err != nil {
@@ -110,12 +142,43 @@ func runAdd(c *cli, args []string) error {
 	return resolve(r, func(path string, fold func(string) string) bool {
 		// A link or special file in its place was left as it was staged, so
 		// nothing has been settled.
-		_, info, err := worktree.Locate(r.WorkTree, filepath.Join(r.WorkTree, filepath.FromSlash(path)))
+		_, info, err := loc.Locate(filepath.Join(r.WorkTree, filepath.FromSlash(path)))
 		if err != nil || (info != nil && !info.Mode().IsRegular() && !info.IsDir()) {
 			return false
 		}
 		return slices.ContainsFunc(targets, func(t target) bool { return under(fold(path), fold(t.rel)) })
 	})
+}
+
+// matchListedFolded finds the unique listed spelling matching a deleted file or
+// folder path on a case-folding disk, splitting by path component so Unicode
+// case-folding length differences never slice mid-character.
+func matchListedFolded(entries []index.Entry, rel string) (string, bool) {
+	relParts := strings.Split(rel, "/")
+	var match string
+	for _, e := range entries {
+		eParts := strings.Split(e.Path, "/")
+		if len(eParts) < len(relParts) {
+			continue
+		}
+		ok := true
+		for i, rp := range relParts {
+			if !strings.EqualFold(eParts[i], rp) {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		candidate := strings.Join(eParts[:len(relParts)], "/")
+		if match == "" {
+			match = candidate
+		} else if match != candidate {
+			return "", false // ambiguous across multiple spellings
+		}
+	}
+	return match, match != ""
 }
 
 // resolve takes the paths that done picks off the list of conflicts, once the
@@ -156,11 +219,29 @@ type target struct {
 	isDir  bool
 }
 
+type stageOpts struct {
+	loc           *worktree.Locator
+	foldCase      bool
+	explicit      map[string]bool
+	knownInfo     map[string]os.FileInfo
+	conflictPaths map[string]bool
+}
+
 // stage replaces whatever was listed at or under the targets with files, storing
 // their blobs. If something is on disk at a target, listed files that are now
 // its parent folders go too. A file that is new or changed and looks risky is
 // named in warn.
 func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string, warn io.Writer) ([]index.Entry, error) {
+	return stageFiles(r, entries, targets, files, stageOpts{
+		loc:      worktree.NewLocator(r.WorkTree),
+		foldCase: worktree.FoldsCase(r.GroveDir),
+	}, warn)
+}
+
+func stageFiles(r *repo.Repo, entries []index.Entry, targets []target, files []string, opts stageOpts, warn io.Writer) ([]index.Entry, error) {
+	if opts.loc == nil {
+		opts.loc = worktree.NewLocator(r.WorkTree)
+	}
 	rels := make(map[string]bool, len(targets))
 	parents := make(map[string]bool) // of targets that are on disk
 	for _, t := range targets {
@@ -242,31 +323,43 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 	addedDirs := maps.Clone(folders)             // the same for their folders
 	exact := make(map[string]bool, len(files))
 	type stored struct {
-		info os.FileInfo
-		id   string
-		size int
-		risk string
+		info    os.FileInfo
+		id      string
+		size    int64
+		risk    string
+		markers bool
 	}
 	done := make([]stored, len(files))
 	err := object.Each(len(files), func(i int) error {
 		f := files[i]
-		// Stat before reading, so a change made meanwhile shows up later.
-		info, err := os.Lstat(full(f))
-		if err != nil {
-			return err
+		// Reuse already-fetched FileInfo when available; otherwise stat before
+		// reading so a change made meanwhile shows up later.
+		info, okInfo := opts.knownInfo[f]
+		if !okInfo {
+			var err error
+			info, err = os.Lstat(full(f))
+			if err != nil {
+				return err
+			}
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("%s is no longer a regular file", f)
 		}
-		data, err := os.ReadFile(full(f))
-		if err != nil {
-			return err
+		inConflict := opts.conflictPaths[f] || (opts.foldCase && opts.conflictPaths[strings.ToLower(f)])
+		// Explicitly named files and conflicted files are always hashed so
+		// preserved-mtime edits and untouched conflict markers are not missed.
+		if !opts.explicit[f] && !inConflict {
+			if p, ok := old[f]; ok && p.MTime != 0 && p.MTime == info.ModTime().UnixNano() && p.Size == info.Size() && !object.Unwritten(r.Path("objects"), p.ID) {
+				done[i] = stored{info, p.ID, p.Size, "", false} // no warning was due for what is already staged
+				return nil
+			}
 		}
-		id, err := object.Write(r.Path("objects"), object.TypeBlob, data)
+		scanner := newRiskScanner(f, inConflict)
+		id, size, err := object.WriteBlob(r.Path("objects"), full(f), scanner)
 		if err != nil {
 			return fmt.Errorf("store %s: %w", f, err)
 		}
-		done[i] = stored{info, id, len(data), risk(f, data)}
+		done[i] = stored{info, id, size, scanner.reason(), inConflict && scanner.hasConflictMarkers()}
 		return nil
 	})
 	if err != nil {
@@ -290,7 +383,14 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		}
 		// Said once, not on every add of what this very file already had staged.
 		if why := done[i].risk; why != "" && !(ok && prev.ID == id && (prev.Path == f || same(prev.Path, f))) {
-			fmt.Fprintf(warn, "warning: %s %s; it is staged all the same (grove rm --cached takes it off the list)\n", quotePath(f, true), why)
+			hint := "grove rm --cached takes it off the list"
+			if ok {
+				hint = "grove undo reverses this"
+			}
+			fmt.Fprintf(warn, "warning: %s %s; it is staged all the same (%s)\n", quotePath(f, true), why, hint)
+		}
+		if done[i].markers {
+			fmt.Fprintf(warn, "warning: %s still contains conflict markers; it is staged all the same (grove undo reverses this)\n", quotePath(f, true))
 		}
 		added[strings.ToLower(f)] = f
 		for i := range len(f) {
@@ -304,7 +404,7 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		if !info.ModTime().Before(started) {
 			mtime = 0
 		}
-		kept = append(kept, index.Entry{Mode: mode, ID: id, Size: int64(done[i].size), MTime: mtime, Path: f})
+		kept = append(kept, index.Entry{Mode: mode, ID: id, Size: done[i].size, MTime: mtime, Path: f})
 	}
 
 	// Two listed spellings that differ only in case are two files, even where the
@@ -325,9 +425,7 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		}
 	}
 
-	// shortcut: lists a folder once per renamed file, so it is slow right after
-	// a large folder changes letter case; cache the listings if that matters.
-	return slices.DeleteFunc(kept, func(e index.Entry) bool {
+	kept = slices.DeleteFunc(kept, func(e index.Entry) bool {
 		if exact[e.Path] {
 			return false
 		}
@@ -353,9 +451,15 @@ func stage(r *repo.Repo, entries []index.Entry, targets []target, files []string
 		if _, listed := old[f]; listed {
 			return false
 		}
-		spelled, info, err := worktree.Locate(r.WorkTree, full(e.Path))
+		spelled, info, err := opts.loc.Locate(full(e.Path))
 		return err == nil && info != nil && spelled == f
-	}), nil
+	})
+	if opts.foldCase {
+		if err := worktree.NewCaseClash(entries, kept); err != nil {
+			return nil, fmt.Errorf("%w (stage the whole renamed folder to avoid a collision)", err)
+		}
+	}
+	return kept, nil
 }
 
 // under reports whether path is rel or lies inside it. "" holds everything.

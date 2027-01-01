@@ -154,7 +154,7 @@ func TestLogPrintsChainNewestFirst(t *testing.T) {
 	if !strings.Contains(out, "+0530") {
 		t.Fatalf("expected stored timezone +0530 in Date output:\n%s", out)
 	}
-	if !strings.Contains(out, "    Second commit\n\n    More details\n") {
+	if !strings.Contains(out, "    Second commit\n    \n    More details\n") {
 		t.Fatalf("expected indented multi-line message in log output:\n%s", out)
 	}
 }
@@ -398,6 +398,7 @@ func TestLogFollowsEveryParentAsGit(t *testing.T) {
 	commit := func(date string, args ...string) string {
 		for _, e := range []*testutil.Env{p.grove, p.git} {
 			e.SetEnv("GROVE_AUTHOR_DATE", date+" +0000")
+			e.SetEnv("GROVE_COMMITTER_DATE", date+" +0000")
 			e.SetEnv("GIT_AUTHOR_DATE", date+" +0000")
 			e.SetEnv("GIT_COMMITTER_DATE", date+" +0000")
 			e.SetEnv("GIT_AUTHOR_NAME", "Grove User")
@@ -430,5 +431,98 @@ func TestCommitTreeRefusesAMalformedTree(t *testing.T) {
 	}
 	if res := e.RunGrove("commit-tree", id, "-m", "m"); res.ExitCode == 0 {
 		t.Fatalf("committed %s", res.Stdout)
+	}
+}
+
+// HEAD's files are only looked for, so both a lost one and a damaged new one
+// still have to stop a commit.
+func TestCommitChecksWhatItBuildsOn(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	first := commitFile(env, "one\n", "first")
+	env.WriteFile("new.txt", []byte("new\n"))
+	env.MustRunGrove("add", "new.txt")
+
+	refused := func(content, path string) {
+		t.Helper()
+		id, err := object.Hash(object.TypeBlob, []byte(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(env.Dir, ".grove", "objects", id[:2], id[2:])
+		stored := env.ReadFile(".grove/objects/" + id[:2] + "/" + id[2:])
+		if err := os.Chmod(file, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// The held blob goes missing; the new one is damaged.
+		if content == "one\n" {
+			err = os.Remove(file)
+		} else {
+			err = os.WriteFile(file, []byte("not zlib"), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := env.RunGrove("commit", "-m", "broken")
+		if res.ExitCode == 0 || res.Stdout != "" || !strings.Contains(res.Stderr, path) {
+			t.Errorf("exit=%d stderr=%q, want %s refused", res.ExitCode, res.Stderr, path)
+		}
+		env.WriteFile(".grove/objects/"+id[:2]+"/"+id[2:], stored)
+	}
+	refused("one\n", "staged file file.txt:")
+	refused("new\n", "staged file new.txt:")
+	if got := string(env.ReadFile(".grove/refs/heads/main")); got != first+"\n" {
+		t.Fatalf("main moved to %q", got)
+	}
+	env.MustRunGrove("commit", "-m", "second")
+}
+
+func TestCommitRepairsDamagedExistingTree(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("dir/a.txt", []byte("a\n"))
+	env.WriteFile("b.txt", []byte("b\n"))
+	env.MustRunGrove("add", ".")
+	env.MustRunGrove("commit", "-m", "first")
+
+	// Find the subtree ID for "dir" and corrupt its stored tree object on disk.
+	headBody := env.MustRunGrove("cat-file", "-p", "HEAD").Stdout
+	rootTree := strings.Fields(headBody)[1]
+	lsOut := env.MustRunGrove("ls-tree", rootTree).Stdout
+	var dirTreeID string
+	for _, line := range strings.Split(strings.TrimSpace(lsOut), "\n") {
+		info, name, _ := strings.Cut(line, "\t")
+		if name == "dir" {
+			dirTreeID = strings.Fields(info)[2]
+		}
+	}
+	if dirTreeID == "" {
+		t.Fatalf("could not find dir tree in:\n%s", lsOut)
+	}
+	treePath := filepath.Join(env.Dir, ".grove", "objects", dirTreeID[:2], dirTreeID[2:])
+	if err := os.WriteFile(treePath, []byte("corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Modify b.txt and commit; dir's tree object should be repaired so status succeeds.
+	env.WriteFile("b.txt", []byte("b2\n"))
+	env.MustRunGrove("add", "b.txt")
+	env.MustRunGrove("commit", "-m", "second")
+	env.MustRunGrove("status")
+}
+
+func TestAuthorDateDoesNotOverrideCommitterDate(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("a.txt", []byte("one\n"))
+	env.MustRunGrove("add", "a.txt")
+	env.SetEnv("GROVE_AUTHOR_DATE", "1500000000 +0000")
+	id := strings.TrimSpace(env.MustRunGrove("commit", "-m", "one", "-m", "two").Stdout)
+	body := env.MustRunGrove("cat-file", "-p", id).Stdout
+	if !strings.Contains(body, "author Grove User <user@example.com> 1500000000 +0000\n") {
+		t.Fatalf("unexpected author line:\n%s", body)
+	}
+	if strings.Contains(body, "committer Grove User <user@example.com> 1500000000 +0000\n") {
+		t.Fatalf("committer date inherited author date:\n%s", body)
 	}
 }

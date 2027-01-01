@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -48,6 +49,9 @@ func runCheckout(c *cli, args []string) error {
 	}
 	defer finish()
 	if pending != "" {
+		if refs.IsAbort(pending) {
+			return errors.New("a merge abort was cut short; run grove merge --abort to finish it")
+		}
 		if create {
 			return fmt.Errorf("a switch to %s is unfinished; %s", pending[:7], howToFinish(head))
 		}
@@ -107,6 +111,9 @@ func newBranch(c *cli, r *repo.Repo, head refs.Head, name string) error {
 		if err := refs.CreateBranch(r, name, head.ID); err != nil {
 			return err
 		}
+		if actual, err := refs.ActualBranchName(r, name); err == nil {
+			name = actual
+		}
 	}
 	if err := refs.SetHead(r, refs.Head{Branch: name}); err != nil {
 		return err
@@ -115,9 +122,15 @@ func newBranch(c *cli, r *repo.Repo, head refs.Head, name string) error {
 	return nil
 }
 
-// findTarget reads name as a branch, or else as a commit to stand on directly.
+// findTarget reads name as a full 40-digit object ID, a branch, or a short ID
+// in that precedence order, matching refs.Resolve.
 func findTarget(r *repo.Repo, name string) (refs.Head, error) {
-	if refs.ValidateBranchName(name) == nil {
+	fullHex := len(name) == 40
+	if fullHex {
+		_, err := hex.DecodeString(name)
+		fullHex = err == nil
+	}
+	if !fullHex && refs.ValidateBranchName(name) == nil {
 		id, err := refs.ReadBranch(r, name)
 		if err != nil {
 			return refs.Head{}, err
@@ -125,15 +138,11 @@ func findTarget(r *repo.Repo, name string) (refs.Head, error) {
 		if id != "" {
 			// The disk may have opened it under another letter case. HEAD takes
 			// the branch's own spelling.
-			names, err := refs.ListBranches(r)
+			actual, err := refs.ActualBranchName(r, name)
 			if err != nil {
 				return refs.Head{}, err
 			}
-			i := slices.IndexFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
-			if i >= 0 && !slices.Contains(names, name) {
-				name = names[i]
-			}
-			return refs.Head{Branch: name, ID: id}, nil
+			return refs.Head{Branch: actual, ID: id}, nil
 		}
 	}
 	id, err := refs.Resolve(r, name)

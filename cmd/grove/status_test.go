@@ -264,3 +264,42 @@ func TestStatusOfAFileThatBecameALink(t *testing.T) {
 		t.Errorf("status:\n%s", got)
 	}
 }
+
+func TestStatusOfADirThatBecameALink(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("sub/a", []byte("a"))
+	commitAll(e, "one")
+	if err := os.RemoveAll(filepath.Join(e.Dir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	linkFolder(t, t.TempDir(), filepath.Join(e.Dir, "sub"))
+	if got := e.MustRunGrove("status", "--short").Stdout; got != " T sub/a\n" {
+		t.Errorf("short status %q, want %q", got, " T sub/a\n")
+	}
+}
+
+func TestStatusDoesNotSayNothingToCommitDuringMerge(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("a", []byte("base\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "side")
+	e.WriteFile("a", []byte("side\n"))
+	commitAll(e, "side")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("a", []byte("main\n"))
+	commitAll(e, "main")
+
+	if res := e.RunGrove("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("expected conflict")
+	}
+	// Resolve by keeping our exact version.
+	e.WriteFile("a", []byte("main\n"))
+	e.MustRunGrove("add", "a")
+	st := e.MustRunGrove("status").Stdout
+	if !strings.Contains(st, "All conflicts are fixed") {
+		t.Fatalf("missing merge reminder:\n%s", st)
+	}
+	if strings.Contains(st, "nothing to commit") {
+		t.Fatalf("contradictory clean message during merge:\n%s", st)
+	}
+}

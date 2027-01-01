@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/object"
 	"github.com/Nishanth1812/grove/internal/repo"
 	"github.com/Nishanth1812/grove/internal/testutil"
 )
@@ -884,5 +885,144 @@ func TestAddOfAFolderThatChangedCaseDropsWhatLeftIt(t *testing.T) {
 	e.MustRunGrove("add", "Foo")
 	if got := strings.Join(stagedPaths(output(e, "ls-files", "--stage")), " "); got != "Foo/other.txt Foo/stays.txt" {
 		t.Fatalf("staged %q", got)
+	}
+}
+
+// Directory walks go by size and time, as status does, so an unchanged file is
+// not read again. Explicitly named files and untrusted times are always read.
+func TestAddReadsOnlyWhatMayHaveChanged(t *testing.T) {
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	file := filepath.Join(env.Dir, "a.txt")
+	then := time.Now().Add(-time.Hour)
+	write := func(content string, at time.Time) {
+		t.Helper()
+		env.WriteFile("a.txt", []byte(content))
+		if err := os.Chtimes(file, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkStaged := func(args []string, want, when string) {
+		t.Helper()
+		env.MustRunGrove(args...)
+		id, err := object.Hash(object.TypeBlob, []byte(want))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := output(env, "ls-files", "--stage"); !strings.Contains(got, id) {
+			t.Errorf("%s: staged %q, want the blob of %q", when, got, want)
+		}
+	}
+	write("alpha\n", then)
+	checkStaged([]string{"add", "a.txt"}, "alpha\n", "first add")
+
+	// Changing content but neither size nor time is skipped by a directory walk,
+	// while explicitly naming the file always reads and stages its current content.
+	write("ALPHA\n", then)
+	checkStaged([]string{"add", "."}, "alpha\n", "dir walk same size and time")
+	checkStaged([]string{"add", "a.txt"}, "ALPHA\n", "explicit file same size and time")
+
+	write("Alpha\n", then.Add(time.Second))
+	checkStaged([]string{"add", "."}, "Alpha\n", "same size, another time")
+	write("alphabet\n", then.Add(time.Second))
+	checkStaged([]string{"add", "."}, "alphabet\n", "another size, same time")
+
+	// A blob that is gone is stored again.
+	id, err := object.Hash(object.TypeBlob, []byte("alphabet\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := filepath.Join(env.Dir, ".grove", "objects", id[:2], id[2:])
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	checkStaged([]string{"add", "."}, "alphabet\n", "blob gone")
+	if _, err := os.Stat(blob); err != nil {
+		t.Errorf("blob not stored again: %v", err)
+	}
+
+	// Without a time to trust, the file is read.
+	list := filepath.Join(env.Dir, ".grove", index.FileName)
+	entries, err := index.Read(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries[0].MTime = 0
+	if err := index.Write(list, entries); err != nil {
+		t.Fatal(err)
+	}
+	write("ALPHABET\n", then.Add(time.Second))
+	checkStaged([]string{"add", "."}, "ALPHABET\n", "no trusted time")
+}
+
+func TestAddRefusesPartialCaseRenameOfFolder(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	e := initEnv(t)
+	e.WriteFile("Dir/a", []byte("a\n"))
+	e.WriteFile("Dir/b", []byte("b\n"))
+	commitAll(e, "base")
+
+	if err := os.Rename(filepath.Join(e.Dir, "Dir"), filepath.Join(e.Dir, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	// Staging only one file under the renamed folder would mix Dir/b and dir/a,
+	// creating a commit that cannot be checked out on this disk.
+	res := e.RunGrove("add", "dir/a")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "letter case") {
+		t.Fatalf("expected case-collision refusal, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	// Staging the whole folder succeeds and produces a checkout-safe commit.
+	e.MustRunGrove("add", "dir")
+	c2 := output(e, "commit", "-m", "renamed folder")
+	e.MustRunGrove("checkout", "HEAD")
+	e.MustRunGrove("checkout", c2)
+}
+
+func TestAddStagesDeletedFileUnderAlternateCase(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	e := initEnv(t)
+	e.WriteFile("a", []byte("one\n"))
+	commitAll(e, "base")
+	if err := os.Rename(filepath.Join(e.Dir, "a"), filepath.Join(e.Dir, "A")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(e.Dir, "A")); err != nil {
+		t.Fatal(err)
+	}
+	e.MustRunGrove("add", "A")
+	if got := output(e, "ls-files", "--stage"); got != "" {
+		t.Fatalf("expected deletion staged, got %q", got)
+	}
+}
+
+func TestAddWarnsWhenStagingUntouchedConflictMarkers(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("a", []byte("base\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "side")
+	e.WriteFile("a", []byte("side\n"))
+	commitAll(e, "side")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("a", []byte("main\n"))
+	commitAll(e, "main")
+
+	if res := e.RunGrove("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("expected conflict")
+	}
+	res := e.MustRunGrove("add", ".")
+	if !strings.Contains(res.Stderr, "conflict markers") {
+		t.Fatalf("expected warning about conflict markers, got stderr=%q", res.Stderr)
+	}
+}
+
+func TestAddReportsHelpfulErrorForWildcardsOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows wildcard test")
+	}
+	e := initEnv(t)
+	e.WriteFile("a.go", []byte("package a\n"))
+	res := e.RunGrove("add", "*.go")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "wildcard") {
+		t.Fatalf("expected wildcard hint, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
 	}
 }

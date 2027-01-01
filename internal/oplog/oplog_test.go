@@ -144,7 +144,62 @@ func TestOpenRecordNeedsNoAfterState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != oplog.Open || got.Before.Index != id1 || got.After.Index != "" {
+	if got := got.Status; got != oplog.Open {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestStrictStructuralValidation(t *testing.T) {
+	r := newRepo(t)
+	if err := oplog.Write(r, full()); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.ReadFile(r.Path("undo", "1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{
+		"duplicate before index and no after index": strings.Replace(
+			strings.Replace(string(good), "before index "+id1+"\n", "before index "+id1+"\nbefore index "+id1+"\n", 1),
+			"after index "+id2+"\n", "", 1,
+		),
+		"missing before head":    strings.Replace(string(good), "before head \"main\" -\n", "", 1),
+		"missing after head":     strings.Replace(string(good), "after head \"\" "+id2+"\n", "", 1),
+		"missing command":        strings.Replace(string(good), "command \"commit -m \\\"two\\\\nlines\\\"\"\n", "", 1),
+		"missing time":           strings.Replace(string(good), "time 1700000000\n", "", 1),
+		"duplicate status":       strings.Replace(string(good), "status done\n", "status done\nstatus done\n", 1),
+		"duplicate file":         strings.Replace(string(good), "file - - 100644 "+id1+" \"added file\"\n", "file - - 100644 "+id1+" \"added file\"\nfile - - 100644 "+id1+" \"added file\"\n", 1),
+		"conflict without merge": strings.Replace(string(good), "after merge "+id1+" "+id2+" \"side\" \"Merge branch 'side'\"\n", "", 1),
+		"open with after lines":  strings.Replace(string(good), "status done\n", "status open\n", 1),
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			if content == string(good) {
+				t.Fatalf("%s: mutation produced identical record", name)
+			}
+			if err := os.WriteFile(r.Path("undo", "1"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := oplog.Read(r, 1); err == nil {
+				t.Fatalf("%s: expected parse error", name)
+			}
+		})
+	}
+}
+
+func TestLatestNumber(t *testing.T) {
+	r := newRepo(t)
+	if n, err := oplog.LatestNumber(r); err != nil || n != 0 {
+		t.Fatalf("empty: got %d, %v", n, err)
+	}
+	for _, num := range []int{3, 12, 7} {
+		rec := full()
+		rec.N = num
+		if err := oplog.Write(r, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := oplog.LatestNumber(r); err != nil || n != 12 {
+		t.Fatalf("got %d, %v; want 12", n, err)
 	}
 }

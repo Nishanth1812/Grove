@@ -2,6 +2,7 @@ package worktree_test
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -102,5 +103,32 @@ func TestFilesLeavesOutIgnoredButNotListedFiles(t *testing.T) {
 	files, err = worktree.Files(dir, "out/deep", ig, listed, io.Discard)
 	if err != nil || len(files) != 0 {
 		t.Fatalf("got %v, %v", files, err)
+	}
+}
+
+// Folders are listed several at a time, but what is found and warned about
+// comes in the order of names, each folder before what follows it.
+func TestFilesKeepsTheOrderOfNames(t *testing.T) {
+	dir := t.TempDir()
+	var want, warned []string
+	for i := range 40 {
+		top := fmt.Sprintf("d%02d", i)
+		// "git~1" can name a .git folder on Windows, so it is warned about.
+		for _, p := range []string{top + "/a", top + "/git~1", top + "/z/b", top + "/z/git~1"} {
+			writeFile(t, filepath.Join(dir, filepath.FromSlash(p)))
+			if strings.HasSuffix(p, "git~1") {
+				warned = append(warned, fmt.Sprintf("warning: skipping unsafe name %q\n", p))
+			} else {
+				want = append(want, p)
+			}
+		}
+	}
+	var warn bytes.Buffer
+	got, err := walk(dir, "", &warn)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if warn.String() != strings.Join(warned, "") {
+		t.Fatalf("warnings out of order:\n%s", warn.String())
 	}
 }

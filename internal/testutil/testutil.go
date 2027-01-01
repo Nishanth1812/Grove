@@ -251,7 +251,12 @@ func groveBinary() (string, error) {
 		}
 		outPath := filepath.Join(dir, binName)
 
-		cmd := exec.Command("go", "build", "-o", outPath, "./cmd/grove")
+		args := []string{"build"}
+		if raceEnabled {
+			args = append(args, "-race")
+		}
+		args = append(args, "-o", outPath, "./cmd/grove")
+		cmd := exec.Command("go", args...)
 		cmd.Dir = root
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr

@@ -26,10 +26,20 @@ type Ignore struct {
 type pattern struct {
 	name    *regexp.Regexp
 	dirOnly bool // written with a trailing slash
+
+	// Running the expression is slow, so names are first held against the plain
+	// text every match starts and ends with. For a pattern with no wildcard, or
+	// only one *, that settles it. Without letter case they are in lower case.
+	head, tail    string
+	plain, anyMid bool
 }
 
 // IgnoreAll hides every untracked file, to compare only what is listed.
 func IgnoreAll() Ignore { return Ignore{[]pattern{{name: regexp.MustCompile("")}}} }
+
+// foldsNames says that patterns are matched without letter case, as Git does on
+// Windows and macOS.
+const foldsNames = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 
 // ReadIgnore loads the ignore file of the project at top, if it has one. Lines
 // it cannot honour are reported to warn, so that nobody thinks a file is hidden
@@ -67,7 +77,7 @@ func ReadIgnore(top string, warn io.Writer) (Ignore, error) {
 			fmt.Fprintf(warn, "warning: %s: unsupported line %q ignores nothing; use a file or folder name\n", IgnoreFile, line)
 			continue
 		}
-		ig.patterns = append(ig.patterns, pattern{name, dirOnly})
+		ig.patterns = append(ig.patterns, newPattern(glob, name, dirOnly))
 	}
 	return ig, nil
 }
@@ -88,15 +98,63 @@ func (ig Ignore) Ignored(rel string, isDir bool) bool {
 }
 
 func (ig Ignore) match(name string, isDir bool) bool {
+	// Beyond ASCII, letters that differ only in case are left to the expression.
+	byText, low := true, name
+	if foldsNames {
+		if byText = isASCII(name); byText {
+			low = strings.ToLower(name)
+		}
+	}
 	for _, p := range ig.patterns {
 		if p.dirOnly && !isDir {
 			continue
+		}
+		if byText {
+			if len(low) < len(p.head)+len(p.tail) || !strings.HasPrefix(low, p.head) || !strings.HasSuffix(low, p.tail) {
+				continue
+			}
+			if p.plain {
+				if p.anyMid || len(low) == len(p.head) {
+					return true
+				}
+				continue
+			}
 		}
 		if p.name.MatchString(name) {
 			return true
 		}
 	}
 	return false
+}
+
+// newPattern adds to a compiled glob what match can tell from its text alone.
+func newPattern(glob string, name *regexp.Regexp, dirOnly bool) pattern {
+	p := pattern{name: name, dirOnly: dirOnly}
+	if !isASCII(glob) {
+		return p
+	}
+	if foldsNames {
+		glob = strings.ToLower(glob)
+	}
+	first := strings.IndexAny(glob, `*?[\`)
+	if first < 0 {
+		p.head, p.plain = glob, true
+		return p
+	}
+	// After the last of these no set or escape is open, so the rest is itself.
+	p.head, p.tail = glob[:first], glob[strings.LastIndexAny(glob, `*?[]\`)+1:]
+	p.plain = glob == p.head+"*"+p.tail
+	p.anyMid = p.plain
+	return p
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // trimSpaces drops trailing spaces, except one escaped with a backslash.

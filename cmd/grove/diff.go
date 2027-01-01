@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -102,35 +101,77 @@ func diffStaged(out io.Writer, r *repo.Repo) error {
 }
 
 // diffCommits shows what changed from one commit to another, each named by
-// HEAD, a branch or an ID.
+// HEAD, a branch or an ID, skipping identical subtrees without reading them.
 func diffCommits(out io.Writer, r *repo.Repo, from, to string) error {
-	var lists [2][]index.Entry
+	var trees [2]string
 	for i, rev := range []string{from, to} {
 		id, err := refs.Resolve(r, rev)
 		if err != nil {
 			return err
 		}
-		if lists[i], err = commitFiles(r, id); err != nil {
+		commit, err := readCommit(r, id)
+		if err != nil {
+			return err
+		}
+		trees[i] = commit.Tree
+	}
+	diffs, err := index.DiffTrees(r.Path("objects"), trees[0], trees[1])
+	if err != nil {
+		return err
+	}
+	for _, d := range diffs {
+		var was, now diff.Side
+		if d.HasOld {
+			if was, err = blobSide(r, d.Old); err != nil {
+				return err
+			}
+		}
+		if d.HasNew {
+			if now, err = blobSide(r, d.New); err != nil {
+				return err
+			}
+		}
+		if err := writeDiff(out, d.Path, was, now); err != nil {
 			return err
 		}
 	}
-	return diffLists(out, r, lists[0], lists[1])
+	return nil
 }
 
-// diffLists shows how one list of stored files became another.
+// diffLists shows how one list of stored files became another by walking both
+// sorted lists side by side without allocating intermediate maps.
 func diffLists(out io.Writer, r *repo.Repo, from, to []index.Entry) error {
-	old, new := make(map[string]index.Entry, len(from)), make(map[string]index.Entry, len(to))
-	for _, e := range from {
-		old[e.Path] = e
+	byPath := func(a, b index.Entry) int { return strings.Compare(a.Path, b.Path) }
+	if !slices.IsSortedFunc(from, byPath) {
+		from = slices.Clone(from)
+		slices.SortFunc(from, byPath)
 	}
-	for _, e := range to {
-		new[e.Path] = e
+	if !slices.IsSortedFunc(to, byPath) {
+		to = slices.Clone(to)
+		slices.SortFunc(to, byPath)
 	}
-	all := maps.Clone(old)
-	maps.Copy(all, new)
-	for _, path := range slices.Sorted(maps.Keys(all)) {
-		a, had := old[path]
-		b, has := new[path]
+	i, j := 0, 0
+	for i < len(from) || j < len(to) {
+		var cmp int
+		switch {
+		case i >= len(from):
+			cmp = 1
+		case j >= len(to):
+			cmp = -1
+		default:
+			cmp = strings.Compare(from[i].Path, to[j].Path)
+		}
+		var path string
+		var a, b index.Entry
+		var had, has bool
+		if cmp <= 0 {
+			a, had, path = from[i], true, from[i].Path
+			i++
+		}
+		if cmp >= 0 {
+			b, has, path = to[j], true, to[j].Path
+			j++
+		}
 		if had && has && a.ID == b.ID && a.Mode == b.Mode {
 			continue
 		}

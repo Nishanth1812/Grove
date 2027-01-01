@@ -68,7 +68,7 @@ build/
 - Ignoring only hides untracked files. A file you already staged stays tracked.
 - Save the file as UTF-8.
 
-`add` also warns, on stderr, about files that look as if they shouldn't be committed: ones named `.env` or `id_rsa` or ending in `.pem`, ones holding a private key, and ones over 50 MB. It's a warning only, and the file is staged; `grove rm --cached <file>` takes it off again. Each is mentioned when it's new or has changed. The list is short on purpose and misses plenty, `.env.local` among them, so keep using `.groveignore`.
+`add` also warns, on stderr, about files that look as if they shouldn't be committed: ones named `.env` or `id_rsa` or ending in `.pem`, ones holding a private key, ones over 50 MB, and conflicted files that still contain conflict markers. It's a warning only, and the file is staged; `grove rm --cached <file>` takes a new file off again, and `grove undo` reverses staging a tracked file. Each is mentioned when it's new or has changed. The list is short on purpose and misses plenty, `.env.local` among them, so keep using `.groveignore`.
 
 ## Comparing versions
 
@@ -123,6 +123,30 @@ If both sides changed the same lines, the file holds your version, the original 
 
 A binary file gets no markers. Your version stays in the folder.
 
+### JSON files
+
+When both sides changed a `.json` file, Grove merges it key by key, not line by line. This is on purpose different from Git.
+
+- Changes to different keys combine, even where Git would report a conflict, such as two keys added at the same spot. This works inside an object that was there before. If both sides added the same key with different contents, even two objects, it is a conflict.
+- Your file's indentation, key order and line endings stay. Their changes are put into it, so a change of theirs that only reformats or reorders is left out.
+- An array counts as one value. If both sides changed the same key, or the same array, in different ways, it is a conflict, even where Git would merge the lines.
+- On a conflict the file gets the usual markers where the lines conflict. Where they don't, your file stays as it is and the message names the key.
+- If any of the three versions isn't valid JSON, repeats a key, or starts with a byte order mark, the file is merged by lines as any other.
+
+Measured on 5,289 cases of a JSON file changed by both sides, from the newest 1,500 merges of [webpack](https://github.com/webpack/webpack), [nest](https://github.com/nestjs/nest), [storybook](https://github.com/storybookjs/storybook) and [strapi](https://github.com/strapi/strapi), and all 485 of [express](https://github.com/expressjs/express):
+
+| | Files |
+| --- | --- |
+| Git conflicts | 1,686 |
+| Grove conflicts | 1,008 |
+| Grove merges where Git conflicts | 688 |
+| of those, with the same values as were committed | 562 |
+| Grove conflicts where Git merges | 10 |
+
+Where both merged cleanly, their values never differed. Most of the gain is in one project: 596 of the 688 are in strapi. The other 126 of the 688 were committed with different values. In the five that were checked, the person had edited by hand during the merge, for example to raise a version number, so read a merged `package.json` as you would any merge, and regenerate lock files.
+
+To repeat it on a clone: `go run scripts/measure-json-merges.go <clone>`. Git's side is `git merge-file` on the three versions, with the ancestor that `git merge-base` names.
+
 ### Giving up on a merge
 
 `grove merge --abort` puts your files and staging list back the way your last commit has them. If you had edited a file while resolving, Grove stores that copy first and prints its ID, and `grove cat-file -p <id>` shows it again.
@@ -176,7 +200,7 @@ Write dates as `<unix-seconds> <+HHMM>`, for example `1700000000 +0530`.
 - Commands that change files, branches or the staging list first take `.grove/lock`. If a command was killed and left the lock behind, make sure no other Grove command is running, then delete it.
 - Grove doesn't follow links inside `.grove`. It refuses a repository that has one where a file or folder should be.
 - What `grove undo` works from is in `.grove/undo/`.
-- The staging list is `.grove/grove-index`. Repositories made by earlier versions don't have one, so Grove builds it from the current commit.
+- The staging list is `.grove/grove-index`. New repositories write format version 2 with an entry count and SHA-1 integrity trailer; existing version 1 lists continue to be read and preserved without automatic upgrade, and repositories made before there was a staging list build it from the current commit.
 
 ## Scripts and agents
 
@@ -199,7 +223,7 @@ Grove is predictable to drive from a script or an AI agent:
 ```
 
 - `branch` is `""` when `HEAD` is detached, and `head` is `""` before the first commit.
-- `merging` names what is being merged. `unfinished` is `merge`, `switch`, `undo` or `redo` when one was cut short.
+- `merging` names what is being merged. `unfinished` is `merge`, `abort`, `switch`, `undo` or `redo` when one was cut short.
 - `staged` and `unstaged` hold the two letters of `--short`, with `""` for no change.
 
 `log --json` prints a list, newest first, of `{"id", "parents", "author": {"name", "email", "date"}, "message"}`.
@@ -227,12 +251,11 @@ Before you act on someone's files:
 
 ## Roadmap
 
-Done: repositories, objects, trees, commits and history, branches, the staging area, status, switching, diff, merge, undo, merge previews, warnings about likely secrets and very large files, and `--json` output.
+Done: repositories, objects, trees, commits and history, branches, the staging area, status, switching, diff, merge, key-by-key merging of JSON files, undo, merge previews, warnings about likely secrets and very large files, and `--json` output.
 
 Planned:
 
 - **Packing** (`gc`, optional).
-- **JSON-aware merge:** merging `.json` files key by key while keeping their formatting. This will differ from Git on purpose.
 
 ## Working on Grove
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/index"
+	"github.com/Nishanth1812/grove/internal/object"
 	"github.com/Nishanth1812/grove/internal/refs"
 	"github.com/Nishanth1812/grove/internal/repo"
 )
@@ -74,21 +75,20 @@ func runCommit(c *cli, args []string) error {
 	if head.ID == "" && len(entries) == 0 {
 		return errNothingToCommit
 	}
-	tree, err := index.WriteTree(r.Path("objects"), entries)
+	var parent object.Commit
+	var parents []string
+	if head.ID != "" {
+		if parent, err = readCommit(r, head.ID); err != nil {
+			return err
+		}
+		parents = []string{head.ID}
+	}
+	tree, err := index.WriteTree(r.Path("objects"), entries, parent.Tree)
 	if err != nil {
 		return err
 	}
-
-	var parents []string
-	if head.ID != "" {
-		parent, err := readCommit(r, head.ID)
-		if err != nil {
-			return err
-		}
-		if parent.Tree == tree {
-			return errNothingToCommit
-		}
-		parents = []string{head.ID}
+	if head.ID != "" && parent.Tree == tree {
+		return errNothingToCommit
 	}
 
 	id, err := storeCommit(r, tree, parents, message)

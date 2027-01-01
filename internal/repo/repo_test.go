@@ -444,3 +444,21 @@ func TestConfigReadsSettingsOnTheHeaderAndLongLines(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigAcceptsUTF8BOM(t *testing.T) {
+	r, err := repo.Init(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(r.Path("config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withBOM := append([]byte{0xef, 0xbb, 0xbf}, raw...)
+	if err := os.WriteFile(r.Path("config"), withBOM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Open(r.WorkTree); err != nil {
+		t.Fatalf("Open rejected UTF-8 BOM config: %v", err)
+	}
+}

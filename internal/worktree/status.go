@@ -1,12 +1,14 @@
 package worktree
 
 import (
+	"errors"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/object"
@@ -30,13 +32,12 @@ type Status struct {
 // Compare works out the status of the project at top from the files of its
 // current commit and its staging list. It writes nothing.
 func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Writer) (Status, error) {
-	before, listedAt := byPath(committed), byPath(staged)
 	paths := make([]string, len(staged))
 	for i, e := range staged {
 		paths[i] = e.Path // in list order, so that the result never varies
 	}
 	listed := NewListed(paths)
-	files, err := Files(top, "", ig, listed, warn)
+	files, err := filesForStatus(top, "", ig, listed, warn)
 	if err != nil {
 		return Status{}, err
 	}
@@ -47,14 +48,14 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 	for _, f := range files {
 		if f.Listed != "" {
 			onDisk[f.Listed] = f
+		} else if strings.HasSuffix(f.Path, "/") {
+			untracked[f.Path] = true
 		} else {
 			untracked[untrackedName(top, f.Path, listed)] = true
 		}
 	}
 	st.Untracked = slices.Sorted(maps.Keys(untracked))
 
-	either := maps.Clone(before)
-	maps.Copy(either, listedAt)
 	// Files that only reading can settle, by their place in st.Changes.
 	type unread struct {
 		at    int
@@ -62,9 +63,29 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 		entry index.Entry
 	}
 	var toRead []unread
-	for _, path := range slices.Sorted(maps.Keys(either)) {
-		old, inCommit := before[path]
-		e, inList := listedAt[path]
+	// Both lists are in path order, so they are walked side by side.
+	committed, staged = inPathOrder(committed), inPathOrder(staged)
+	for len(committed) > 0 || len(staged) > 0 {
+		order := 0 // below 0: only committed; above 0: only staged
+		switch {
+		case len(committed) == 0:
+			order = 1
+		case len(staged) == 0:
+			order = -1
+		default:
+			order = strings.Compare(committed[0].Path, staged[0].Path)
+		}
+		inCommit, inList := order <= 0, order >= 0
+		var old, e index.Entry
+		var path string
+		if inCommit {
+			old, committed = committed[0], committed[1:]
+			path = old.Path
+		}
+		if inList {
+			e, staged = staged[0], staged[1:]
+			path = e.Path
+		}
 		c := Change{Path: path, Staged: ' ', Unstaged: ' '}
 		switch {
 		case !inCommit:
@@ -74,6 +95,7 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 		case old.Mode != e.Mode || old.ID != e.ID:
 			c.Staged = 'M'
 		}
+		unread1 := false
 		if inList {
 			f, found := onDisk[path]
 			if !found && becameSpecial(top, path) {
@@ -84,9 +106,13 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 				c.Unstaged = 'M'
 			} else if unsure {
 				toRead = append(toRead, unread{len(st.Changes), f, e})
+				unread1 = true
 			}
 		}
-		st.Changes = append(st.Changes, c)
+		// Most files are unchanged, and are not worth holding.
+		if unread1 || c.Staged != ' ' || c.Unstaged != ' ' {
+			st.Changes = append(st.Changes, c)
+		}
 	}
 	// Reading is the slow part, so several files are read at once.
 	err = object.Each(len(toRead), func(i int) error {
@@ -104,11 +130,32 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 	return st, nil
 }
 
-// becameSpecial reports whether a link or a special file now has the name of a
-// listed file.
+// becameSpecial reports whether a link or a special file now stands at path or
+// at any parent folder along the way to a listed file.
 func becameSpecial(top, path string) bool {
-	_, info, err := Locate(top, filepath.Join(top, filepath.FromSlash(path)))
-	return err == nil && info != nil && !info.Mode().IsRegular() && !info.IsDir()
+	for i := range len(path) + 1 {
+		if i < len(path) && path[i] != '/' {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(top, filepath.FromSlash(path[:i])))
+		if err != nil || info.Mode().IsRegular() {
+			return false
+		}
+		if !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// inPathOrder returns entries sorted by path, which they mostly are already.
+func inPathOrder(entries []index.Entry) []index.Entry {
+	byName := func(a, b index.Entry) int { return strings.Compare(a.Path, b.Path) }
+	if !slices.IsSortedFunc(entries, byName) {
+		entries = slices.Clone(entries)
+		slices.SortFunc(entries, byName)
+	}
+	return entries
 }
 
 func byPath(entries []index.Entry) map[string]index.Entry {
@@ -136,22 +183,25 @@ func untrackedName(top, rel string, listed Listed) string {
 
 // compareDetails settles what it can without reading the file: that it is no
 // longer what was staged, or that only its content can tell. It has to be read
-// when its size or time differs from the list's, or the list has no time it can
-// trust (index.Read sets that to 0).
+// when its time differs from the list's or the list has no time it can trust
+// (index.Read sets that to 0). When the list has a trusted size that already
+// differs from disk, the file is definitely modified without reading it.
 func compareDetails(f File, e index.Entry) (differs, unsure bool) {
 	// Windows cannot tell whether a file is executable.
 	if runtime.GOOS != "windows" && FileMode(f.Info.Mode()) != e.Mode {
 		return true, false
 	}
-	return false, e.MTime == 0 || f.Info.ModTime().UnixNano() != e.MTime || f.Info.Size() != e.Size
+	if e.MTime != 0 && f.Info.Size() != e.Size {
+		return true, false
+	}
+	return false, e.MTime == 0 || f.Info.ModTime().UnixNano() != e.MTime
 }
 
-// contentDiffers reads the file to see whether it still holds what was staged.
+// contentDiffers streams the file to see whether it still holds what was staged.
 func contentDiffers(top string, f File, e index.Entry) (bool, error) {
-	data, err := os.ReadFile(filepath.Join(top, filepath.FromSlash(f.Path)))
-	if err != nil {
-		return false, err
+	id, _, err := object.HashFile(filepath.Join(top, filepath.FromSlash(f.Path)))
+	if errors.Is(err, object.ErrSizeMismatch) {
+		return true, nil // changed concurrently while reading
 	}
-	id, err := object.Hash(object.TypeBlob, data)
 	return id != e.ID, err
 }

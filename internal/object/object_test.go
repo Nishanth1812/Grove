@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"compress/zlib"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -326,5 +328,181 @@ func TestStatChecksALargeObjectWithoutHoldingIt(t *testing.T) {
 	}
 	if n := after.TotalAlloc - before.TotalAlloc; n > 4<<20 {
 		t.Fatalf("allocated %d MB", n>>20)
+	}
+}
+
+// The zlib state is kept from one object to the next, so nothing of one, or of
+// its failure, may reach another, however many are read and written at once.
+func TestObjectsAfterDamagedOnes(t *testing.T) {
+	dir := t.TempDir()
+	deflate := func(data []byte) []byte {
+		var buf bytes.Buffer
+		zw := zlib.NewWriter(&buf)
+		zw.Write(data)
+		zw.Close()
+		return buf.Bytes()
+	}
+	whole := deflate(append([]byte("blob 100000\x00"), bytes.Repeat([]byte("grove "), 100000)...))
+	damaged := []string{strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)}
+	for i, stored := range [][]byte{[]byte("not zlib"), whole[:len(whole)/2], deflate(bytes.Repeat([]byte("x"), 9000)), whole} {
+		os.MkdirAll(filepath.Join(dir, damaged[i][:2]), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, damaged[i][:2], damaged[i][2:]), stored, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for n := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 40 {
+				if _, err := object.Read(dir, damaged[(n+i)%len(damaged)]); !errors.Is(err, object.ErrCorrupt) {
+					t.Errorf("damaged object: %v", err)
+				}
+				// Short and long, random enough not to compress away.
+				data := []byte(strings.Repeat(fmt.Sprintf("%d %d;", n, i), 1+(n*i)%5000))
+				id, err := object.Write(dir, object.TypeBlob, data)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				got, err := object.Read(dir, id)
+				if err != nil || !bytes.Equal(got.Data, data) {
+					t.Errorf("read back %d bytes: %v", len(data), err)
+				}
+				if typ, size, err := object.Stat(dir, id); err != nil || typ != object.TypeBlob || size != len(data) {
+					t.Errorf("stat: %v %d %v", typ, size, err)
+				}
+				stored, err := os.ReadFile(filepath.Join(dir, id[:2], id[2:]))
+				if raw, _ := object.Marshal(object.TypeBlob, data); err != nil || !bytes.Equal(stored, deflate(raw)) {
+					t.Errorf("stored bytes differ from a fresh compression: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestWriteRepairsCorruptExistingObject(t *testing.T) {
+	dir := t.TempDir()
+	payload := []byte("important resolution\n")
+	id, err := object.Write(dir, object.TypeBlob, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objPath := filepath.Join(dir, id[:2], id[2:])
+	// Truncate the stored object to simulate disk corruption.
+	raw, err := os.ReadFile(objPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(objPath, raw[:6], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := object.Read(dir, id); !errors.Is(err, object.ErrCorrupt) {
+		t.Fatalf("expected corrupt before repair, got %v", err)
+	}
+	if gotID, err := object.Write(dir, object.TypeBlob, payload); err != nil || gotID != id {
+		t.Fatalf("Write repair failed: id=%q err=%v", gotID, err)
+	}
+	obj, err := object.Read(dir, id)
+	if err != nil || !bytes.Equal(obj.Data, payload) {
+		t.Fatalf("after repair: obj=%+v err=%v", obj, err)
+	}
+}
+
+func TestStreamingWriteFileAndCopyBlobBoundedMemory(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "big.bin")
+	// 16 MiB compressible payload.
+	if err := os.WriteFile(src, make([]byte, 16<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	id, size, err := object.WriteFile(dir, src)
+	if err != nil || size != 16<<20 {
+		t.Fatalf("WriteFile: id=%q size=%d err=%v", id, size, err)
+	}
+	hashID, hashSize, err := object.HashFile(src)
+	if err != nil || hashID != id || hashSize != size {
+		t.Fatalf("HashFile: id=%q size=%d err=%v", hashID, hashSize, err)
+	}
+	dst := filepath.Join(t.TempDir(), "out.bin")
+	f, err := os.Create(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = object.CopyBlob(dir, id, f)
+	closeErr := f.Close()
+	runtime.ReadMemStats(&after)
+	if err != nil || closeErr != nil {
+		t.Fatalf("CopyBlob: err=%v close=%v", err, closeErr)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 8<<20 {
+		t.Fatalf("streaming allocated %d MB for 16 MB blob", n>>20)
+	}
+}
+
+func TestConcurrentSameContentWriteLeavesNoTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "same.txt")
+	payload := []byte("identical content across workers\n")
+	if err := os.WriteFile(src, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var id string
+	var mu sync.Mutex
+	for i := range 16 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			var got string
+			var err error
+			if n%2 == 0 {
+				got, _, err = object.WriteFile(dir, src)
+			} else {
+				got, err = object.Write(dir, object.TypeBlob, payload)
+			}
+			if err != nil {
+				t.Errorf("worker %d: %v", n, err)
+				return
+			}
+			mu.Lock()
+			id = got
+			mu.Unlock()
+		}(i)
+	}
+	wg.Wait()
+	if id == "" {
+		t.Fatal("no object written")
+	}
+	for _, checkDir := range []string{dir, filepath.Join(dir, id[:2])} {
+		entries, err := os.ReadDir(checkDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".tmp-") {
+				t.Errorf("leaked temp file in %s: %s", checkDir, e.Name())
+			}
+		}
+	}
+}
+
+func TestReadPreallocAvoidsDoublingAtOneMiB(t *testing.T) {
+	dir := t.TempDir()
+	payload := bytes.Repeat([]byte("a"), 1<<20)
+	id, err := object.Write(dir, object.TypeBlob, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := object.Read(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cap(obj.Data) > (1<<20)+1024 {
+		t.Fatalf("buffer doubled unnecessarily: len=%d cap=%d", len(obj.Data), cap(obj.Data))
 	}
 }

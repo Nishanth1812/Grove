@@ -4,7 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/Nishanth1812/grove/internal/object"
 	"github.com/Nishanth1812/grove/internal/repo"
@@ -23,23 +22,20 @@ func runHashObject(c *cli, args []string) error {
 	}
 
 	filePath := c.resolvePath(fs.Arg(0))
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return err
-	}
 
 	var id string
+	var err error
 	if *write {
 		r, err := repo.Open(c.cwd)
 		if err != nil {
 			return err
 		}
-		id, err = object.Write(r.Path("objects"), object.TypeBlob, data)
+		id, _, err = object.WriteFile(r.Path("objects"), filePath)
 		if err != nil {
 			return err
 		}
 	} else {
-		id, err = object.Hash(object.TypeBlob, data)
+		id, _, err = object.HashFile(filePath)
 		if err != nil {
 			return err
 		}

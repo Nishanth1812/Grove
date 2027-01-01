@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Nishanth1812/grove/internal/index"
 	"github.com/Nishanth1812/grove/internal/repo"
@@ -47,9 +48,14 @@ func runRm(c *cli, args []string) error {
 		return err
 	}
 	listed := make(map[string]bool, len(entries))
+	folded := make(map[string][]string, len(entries))
 	for _, e := range entries {
 		listed[e.Path] = true
+		lower := strings.ToLower(e.Path)
+		folded[lower] = append(folded[lower], e.Path)
 	}
+	foldCase := worktree.FoldsCase(r.GroveDir)
+	loc := worktree.NewLocator(r.WorkTree)
 
 	remove := make(map[string]bool)
 	for _, arg := range paths {
@@ -61,8 +67,12 @@ func runRm(c *cli, args []string) error {
 		rel = filepath.ToSlash(rel)
 		if !listed[rel] {
 			// It may be typed in a different letter case from the file.
-			if spelled, info, err := worktree.Locate(r.WorkTree, full); err == nil && info != nil {
+			if spelled, info, err := loc.Locate(full); err == nil && info != nil && listed[spelled] {
 				rel = spelled
+			} else if foldCase {
+				if matches := folded[strings.ToLower(rel)]; len(matches) == 1 {
+					rel = matches[0]
+				}
 			}
 		}
 		if !listed[rel] {

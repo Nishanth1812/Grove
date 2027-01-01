@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,7 +28,9 @@ func runLsTree(c *cli, args []string) error {
 		return err
 	}
 
-	return printTree(r.Path("objects"), fs.Arg(0), "", *recursive, c.stdout)
+	out := bufio.NewWriter(c.stdout)
+	err = printTree(r.Path("objects"), fs.Arg(0), "", *recursive, out)
+	return ignoreBrokenPipe(errors.Join(err, out.Flush()))
 }
 
 func printTree(objectsDir, treeID, prefix string, recursive bool, out io.Writer) error {
@@ -37,8 +41,11 @@ func printTree(objectsDir, treeID, prefix string, recursive bool, out io.Writer)
 	if obj.Type != object.TypeTree {
 		return fmt.Errorf("object %s is a %s, not a tree", obj.ID, obj.Type)
 	}
+	return printTreeData(objectsDir, obj.Data, prefix, recursive, out)
+}
 
-	entries, err := object.DecodeTree(obj.Data)
+func printTreeData(objectsDir string, data []byte, prefix string, recursive bool, out io.Writer) error {
+	entries, err := object.DecodeTree(data)
 	if err != nil {
 		return err
 	}

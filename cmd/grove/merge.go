@@ -88,9 +88,14 @@ func runMerge(c *cli, args []string) error {
 	switch {
 	case args[0] == "--abort":
 		if !s.merging {
+			if refs.IsAbort(s.pending) {
+				return refs.EndSwitch(r)
+			}
 			return errors.New("there is no merge to abort; grove status shows where things stand")
 		}
 		return abortMerge(c, r, s.merge)
+	case refs.IsAbort(s.pending):
+		return errors.New("a merge abort was cut short; run grove merge --abort to finish it")
 	case s.merging && s.pending != "":
 		return resumeMerge(c, r, s, args[0])
 	case s.merging:
@@ -110,14 +115,33 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 		fmt.Fprintln(c.stdout, "Already up to date.")
 		return nil
 	}
-	ours, res, err := planMerge(r, m, found, nil)
+	// Check cleanliness before running the merge so a refused merge does no
+	// heavy merge work and writes no stray objects.
+	ours, err := commitFiles(r, m.Ours)
 	if err != nil {
 		return err
 	}
-	s, staged, err := mergeSwitch(c, r, m, found, ours, res, nil)
+	staged, err := loadIndex(r)
 	if err != nil {
 		return err
 	}
+	if err := clean(c, r, "merge", ours, staged); err != nil {
+		return err
+	}
+	held := map[string][]byte{}
+	_, res, err := planMergeWithOurs(r, m, found, held, ours)
+	if err != nil {
+		return err
+	}
+	s, _, err := mergeSwitchWithStaged(c, r, m, found, ours, res, staged, held)
+	if err != nil {
+		return err
+	}
+	// All checks passed: now persist any newly merged blobs needed by the result.
+	if err := storeHeldBlobs(r.Path("objects"), held, res); err != nil {
+		return err
+	}
+	s.Unstored = nil
 	// The order matters: with a merge recorded and no switch pending, the files
 	// are all in place, and commit may finish it.
 	if err := refs.BeginSwitch(r, m.Theirs); err != nil {
@@ -128,6 +152,27 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 		return errors.Join(err, refs.EndSwitch(r))
 	}
 	return finishMerge(c, r, head, m, found, s, res, staged)
+}
+
+func storeHeldBlobs(objectsDir string, held map[string][]byte, res merge.Result) error {
+	if len(held) == 0 {
+		return nil
+	}
+	needed := make(map[string][]byte)
+	for _, e := range slices.Concat(res.Folder, res.Staged) {
+		if data, ok := held[e.ID]; ok {
+			needed[e.ID] = data
+		}
+	}
+	ids := make([]string, 0, len(needed))
+	for id := range needed {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return object.Each(len(ids), func(i int) error {
+		_, err := object.Write(objectsDir, object.TypeBlob, needed[ids[i]])
+		return err
+	})
 }
 
 // describeMerge looks up what merging name into head means: the record it would
@@ -171,6 +216,10 @@ func mergeSwitch(c *cli, r *repo.Repo, m refs.Merge, found []string, ours []inde
 	if err := clean(c, r, "merge", ours, staged); err != nil {
 		return s, nil, err
 	}
+	return mergeSwitchWithStaged(c, r, m, found, ours, res, staged, unstored)
+}
+
+func mergeSwitchWithStaged(c *cli, r *repo.Repo, m refs.Merge, found []string, ours []index.Entry, res merge.Result, staged []index.Entry, unstored map[string][]byte) (s worktree.Switch, _ []index.Entry, err error) {
 	foldCase := worktree.FoldsCase(r.GroveDir)
 	if s, err = worktree.PlanSwitch(ours, res.Folder, foldCase); err != nil {
 		return s, nil, err
@@ -218,17 +267,48 @@ func mergeBases(r *repo.Repo, m refs.Merge) ([]string, error) {
 // gives the same answer however far the merge got. The contents it combines are
 // stored, or kept in held if that is not nil.
 func planMerge(r *repo.Repo, m refs.Merge, found []string, held map[string][]byte) (ours []index.Entry, res merge.Result, err error) {
+	return planMergeWithOurs(r, m, found, held, nil)
+}
+
+func planMergeWithOurs(r *repo.Repo, m refs.Merge, found []string, held map[string][]byte, knownOurs []index.Entry) (ours []index.Entry, res merge.Result, err error) {
 	blobs := merge.Blobs{Dir: r.Path("objects"), Held: held}
-	base, err := merge.Ancestor(blobs, found,
-		func(id string) (object.Commit, error) { return readCommit(r, id) },
-		func(id string) ([]index.Entry, error) { return commitFiles(r, id) })
+	commitCache := make(map[string]object.Commit)
+	fileCache := make(map[string][]index.Entry)
+	if knownOurs != nil {
+		fileCache[m.Ours] = knownOurs
+	}
+	getCommit := func(id string) (object.Commit, error) {
+		if c, ok := commitCache[id]; ok {
+			return c, nil
+		}
+		c, err := readCommit(r, id)
+		if err == nil {
+			commitCache[id] = c
+		}
+		return c, err
+	}
+	getFiles := func(id string) ([]index.Entry, error) {
+		if entries, ok := fileCache[id]; ok {
+			return entries, nil
+		}
+		c, err := getCommit(id)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := index.ReadTree(r.Path("objects"), c.Tree)
+		if err == nil {
+			fileCache[id] = entries
+		}
+		return entries, err
+	}
+	base, err := merge.Ancestor(blobs, found, getCommit, getFiles)
 	if err != nil {
 		return nil, res, err
 	}
-	if ours, err = commitFiles(r, m.Ours); err != nil {
+	if ours, err = getFiles(m.Ours); err != nil {
 		return nil, res, err
 	}
-	theirs, err := commitFiles(r, m.Theirs)
+	theirs, err := getFiles(m.Theirs)
 	if err != nil {
 		return nil, res, err
 	}
@@ -282,6 +362,8 @@ func printConflicts(c *cli, m refs.Merge, res merge.Result) {
 	for _, k := range res.Conflicts {
 		path := quotePath(k.Path, false)
 		switch {
+		case k.Why != "":
+			fmt.Fprintf(c.stdout, "CONFLICT (%s): %s: %s; ours is kept\n", conflictKind(k.Code), path, k.Why)
 		case k.Code == "DU":
 			fmt.Fprintf(c.stdout, "CONFLICT (modify/delete): %s deleted in HEAD and modified in %s; theirs is in the folder\n", path, m.Name)
 		case k.Code == "UD":
@@ -312,7 +394,9 @@ func commitMerge(c *cli, r *repo.Repo, head refs.Head, m refs.Merge, message str
 	if err != nil {
 		return "", err
 	}
-	tree, err := index.WriteTree(r.Path("objects"), entries)
+	// A HEAD that cannot be read only means every blob is read in full.
+	ours, _ := readCommit(r, head.ID)
+	tree, err := index.WriteTree(r.Path("objects"), entries, ours.Tree)
 	if err != nil {
 		return "", err
 	}
@@ -423,10 +507,17 @@ func abortMerge(c *cli, r *repo.Repo, m refs.Merge) error {
 	}
 	for _, e := range staged {
 		if !known[e.Path+"\x00"+e.ID] && !kept[e.ID] {
+			typ, _, err := object.Stat(r.Path("objects"), e.ID)
+			if err == nil && typ != object.TypeBlob {
+				err = fmt.Errorf("object %s is a %s, not a blob", e.ID, typ)
+			}
+			if err != nil {
+				return fmt.Errorf("cannot keep what you had staged for %s: %w", quotePath(e.Path, false), err)
+			}
 			fmt.Fprintf(c.stdout, "what you had staged for %s is kept as %s\n", quotePath(e.Path, false), e.ID)
 		}
 	}
-	if err := refs.BeginSwitch(r, m.Theirs); err != nil {
+	if err := refs.BeginAbort(r); err != nil {
 		return err
 	}
 	if err := apply(c, r, s, ours, staged); err != nil {

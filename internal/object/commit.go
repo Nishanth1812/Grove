@@ -214,17 +214,19 @@ func normalizeFullID(id string) (string, error) {
 }
 
 func formatSignature(s Signature) (string, error) {
-	if strings.TrimSpace(s.Name) == "" {
+	name := strings.TrimSpace(s.Name)
+	email := strings.TrimSpace(s.Email)
+	if name == "" {
 		return "", errors.New("empty name")
 	}
-	if strings.TrimSpace(s.Email) == "" {
+	if email == "" {
 		return "", errors.New("empty email")
 	}
-	if strings.ContainsAny(s.Name, "<>\r\n\x00") || strings.ContainsAny(s.Email, "<>\r\n\x00") {
+	if strings.ContainsAny(name, "<>\r\n\x00") || strings.ContainsAny(email, "<>\r\n\x00") {
 		return "", errors.New("name or email contains forbidden characters")
 	}
 	_, offset := s.When.Zone()
-	return fmt.Sprintf("%s <%s> %d %s", s.Name, s.Email, s.When.Unix(), FormatTZOffset(offset)), nil
+	return fmt.Sprintf("%s <%s> %d %s", name, email, s.When.Unix(), FormatTZOffset(offset)), nil
 }
 
 func parseSignature(s string) (Signature, error) {

@@ -1,12 +1,14 @@
 package repo
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -126,7 +128,8 @@ func Open(startDir string) (*Repo, error) {
 	dir := absStart
 	for {
 		candidate := filepath.Join(dir, DirName)
-		if cInfo, err := os.Lstat(candidate); err == nil {
+		cInfo, err := os.Lstat(candidate)
+		if err == nil {
 			// Walking past it would act on some outer project instead.
 			if !cInfo.IsDir() {
 				return nil, fmt.Errorf("invalid Grove repository: %s is not a folder", candidate)
@@ -139,6 +142,9 @@ func Open(startDir string) (*Repo, error) {
 				return nil, err
 			}
 			return r, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return nil, fmt.Errorf("inspect %q: %w", candidate, err)
 		}
 
 		parent := filepath.Dir(dir)
@@ -194,6 +200,8 @@ func parseConfig(data []byte) (Config, error) {
 	var section string
 	hasVersion := false
 
+	// Strip one leading UTF-8 BOM, as Git does.
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	rest := string(data)
 	for lineNum := 1; rest != ""; lineNum++ {
 		var raw string

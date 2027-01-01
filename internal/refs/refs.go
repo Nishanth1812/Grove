@@ -205,18 +205,39 @@ func checkRefFolders(r *repo.Repo, path string) error {
 }
 
 // removeEmptyDirs removes dir and the empty folders under it, without
-// following links. It fails if a file or link remains.
+// following links. Stray temporary files left by interrupted ref writes are
+// cleaned up; any real file or link stops removal.
 func removeEmptyDirs(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
+		full := filepath.Join(dir, e.Name())
 		if e.IsDir() {
-			_ = removeEmptyDirs(filepath.Join(dir, e.Name()))
+			_ = removeEmptyDirs(full)
+		} else if e.Type().IsRegular() && strings.HasPrefix(e.Name(), ".tmp-") {
+			_ = os.Remove(full)
 		}
 	}
 	return os.Remove(dir)
+}
+
+// ActualBranchName returns how an existing branch matching name is spelled on
+// disk (handling case-folding file systems where parent folders may already
+// exist in another letter case).
+func ActualBranchName(r *repo.Repo, name string) (string, error) {
+	names, err := ListBranches(r)
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(names, name) {
+		return name, nil
+	}
+	if i := slices.IndexFunc(names, func(n string) bool { return strings.EqualFold(n, name) }); i >= 0 {
+		return names[i], nil
+	}
+	return name, nil
 }
 
 // ListBranches returns all branch names in byte order.
@@ -319,20 +340,7 @@ func replace(r *repo.Repo, path, line string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("write ref: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("write ref: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // nothing to remove once renamed
-
-	_, err = tmp.WriteString(line + "\n")
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if err := errors.Join(err, tmp.Close()); err != nil {
-		return fmt.Errorf("write ref: %w", err)
-	}
-	if err := repo.Rename(tmp.Name(), path); err != nil {
+	if err := repo.WriteFileAtomic(path, []byte(line+"\n")); err != nil {
 		return fmt.Errorf("write ref: %w", err)
 	}
 	return nil

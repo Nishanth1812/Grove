@@ -16,7 +16,7 @@ Your history lives in a `.grove/` folder. Blobs, trees, commits and refs are lai
 
 ### Download a program
 
-Get the file for your system from the [releases page](https://github.com/Nishanth1812/Grove/releases). `<version>` is the release, such as `v0.3.0`.
+Get the file for your system from the [releases page](https://github.com/Nishanth1812/Grove/releases). `<version>` is the release, such as `v0.4.0`.
 
 | System | File |
 |---|---|
@@ -93,6 +93,10 @@ grove merge idea                # bring the idea back
 grove log
 grove undo                      # changed your mind? take the merge back
 ```
+
+## Where Grove differs from Git
+
+When both sides changed a `.json` file, `grove merge` combines it key by key, so two people adding different keys to the same object don't conflict. [Details](USAGE.md#json-files).
 
 ## What Grove can't do yet
 

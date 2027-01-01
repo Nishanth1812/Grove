@@ -54,6 +54,29 @@ func DisplayMode(mode string) string {
 // ValidateEntryName rejects tree entry names that could escape the working
 // tree, touch repository metadata, or break on Windows/Unix filesystems.
 func ValidateEntryName(name string) error {
+	// Nearly every name is plain, and reading a long list checks each of them.
+	if isPlainName(name) && !isWindowsReserved(strings.ToLower(name)) {
+		return nil
+	}
+	return checkName(name)
+}
+
+// isPlainName reports whether name is printable ASCII holding none of what the
+// full check looks for, so that only a device name can be wrong with it.
+func isPlainName(name string) bool {
+	if name == "" || name[0] == '.' || name[len(name)-1] == '.' {
+		return false
+	}
+	for i := range len(name) {
+		if c := name[i]; c <= ' ' || c >= 0x7f || c == '/' || c == '\\' || c == ':' || c == '~' {
+			return false
+		}
+	}
+	return true
+}
+
+// checkName is the full check behind ValidateEntryName.
+func checkName(name string) error {
 	if name == "" || name == "." || name == ".." {
 		return fmt.Errorf("%w: %q", ErrUnsafeName, name)
 	}

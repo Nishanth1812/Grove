@@ -74,12 +74,12 @@ func mergeBlocked(r *repo.Repo, head refs.Head) (stop, err error) {
 		return err, nil
 	}
 	// merge records itself for undo first, after the newest record there.
-	numbers, err := oplog.Numbers(r)
+	latest, err := oplog.LatestNumber(r)
 	if err != nil {
 		return nil, err
 	}
-	if len(numbers) > 0 {
-		if _, err := oplog.Read(r, numbers[len(numbers)-1]); err != nil {
+	if latest > 0 {
+		if _, err := oplog.Read(r, latest); err != nil {
 			return fmt.Errorf("%w; move it elsewhere to carry on", err), nil
 		}
 	}

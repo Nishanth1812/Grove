@@ -20,7 +20,9 @@ type cli struct {
 	stdout io.Writer
 	stderr io.Writer
 
-	record *oplog.Record // of the command now changing the repository, or nil
+	record       *oplog.Record // of the command now changing the repository, or nil
+	indexSnapRaw []byte        // raw grove-index bytes when record started
+	indexSnapID  string        // encoded index blob ID for indexSnapRaw
 }
 
 type command struct {

@@ -586,3 +586,35 @@ func TestCommandLineQuotes(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+func TestRedoRefusesCorruptTargetCommit(t *testing.T) {
+	t.Parallel()
+	e := repoWithTwo(t)
+	second := output(e, "rev-parse", "HEAD")
+	e.MustRunGrove("undo")
+	before := output(e, "rev-parse", "HEAD")
+
+	// Corrupt the commit object that redo would restore.
+	objPath := filepath.Join(e.Dir, ".grove", "objects", second[:2], second[2:])
+	if err := os.WriteFile(objPath, []byte("corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := e.RunGrove("redo")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "target commit") {
+		t.Fatalf("expected redo refusal on corrupt commit, got exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if got := output(e, "rev-parse", "HEAD"); got != before {
+		t.Fatalf("HEAD moved to %s, want %s", got, before)
+	}
+	e.MustRunGrove("status")
+}
+
+func TestUndoRefusesDuringInterruptedMergeAbort(t *testing.T) {
+	t.Parallel()
+	e := repoWithTwo(t)
+	e.WriteFile(".grove/CHECKOUT", []byte("abort\n"))
+	res := e.RunGrove("undo")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "grove merge --abort") {
+		t.Fatalf("expected abort guidance, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+}

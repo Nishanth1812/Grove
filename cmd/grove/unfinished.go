@@ -19,6 +19,8 @@ func lockForChange(r *repo.Repo) (unlock func(), err error) {
 	switch {
 	case err != nil:
 	case s.pending == "":
+	case refs.IsAbort(s.pending):
+		err = fmt.Errorf("a merge abort was cut short; run grove merge --abort to finish it")
 	case s.merging:
 		err = fmt.Errorf("a merge was cut short; run grove merge %s to finish it, or grove merge --abort", s.merge.Name)
 	default:

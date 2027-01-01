@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -56,15 +58,17 @@ func runCatFile(c *cli, args []string) error {
 		} else {
 			_, err = fmt.Fprintln(c.stdout, size)
 		}
-		return err
+		return ignoreBrokenPipe(err)
 	}
 	obj, err := object.Read(objects, id)
 	if err != nil {
 		return err
 	}
 	if obj.Type == object.TypeTree {
-		return printTree(objects, id, "", false, c.stdout)
+		out := bufio.NewWriter(c.stdout)
+		err = printTreeData(objects, obj.Data, "", false, out)
+		return ignoreBrokenPipe(errors.Join(err, out.Flush()))
 	}
 	_, err = c.stdout.Write(obj.Data)
-	return err
+	return ignoreBrokenPipe(err)
 }

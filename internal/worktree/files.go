@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -48,18 +50,40 @@ func Rel(top, target string) (string, error) {
 	return "", outside
 }
 
+// Locator resolves paths within a project while caching directory listings
+// across calls, avoiding repeated os.ReadDir scans for many explicit paths.
+type Locator struct {
+	top   string
+	cache map[string]dirListing
+}
+
+type dirListing struct {
+	exact   map[string]bool
+	entries []os.DirEntry
+}
+
+// NewLocator returns a Locator for the project at top.
+func NewLocator(top string) *Locator {
+	return &Locator{top: top, cache: make(map[string]dirListing)}
+}
+
 // Locate finds target, an absolute path, in the project at top. It returns the
 // path relative to top with forward slashes ("" for top itself), spelled as it
 // is on disk, and the file's details, which are nil if nothing is there.
 // It refuses paths outside the project, inside repository folders, or reached
 // through a linked folder.
 func Locate(top, target string) (string, os.FileInfo, error) {
-	rel, err := Rel(top, target)
+	return NewLocator(top).Locate(target)
+}
+
+// Locate resolves target using this Locator's directory cache.
+func (l *Locator) Locate(target string) (string, os.FileInfo, error) {
+	rel, err := Rel(l.top, target)
 	if err != nil {
 		return "", nil, err
 	}
 	if rel == "." {
-		info, err := os.Stat(top) // the project folder itself may be a link
+		info, err := os.Stat(l.top) // the project folder itself may be a link
 		return "", info, err
 	}
 
@@ -70,16 +94,19 @@ func Locate(top, target string) (string, os.FileInfo, error) {
 		}
 	}
 
-	dir := top
+	dir := l.top
 	for i, part := range parts {
 		info, err := os.Lstat(filepath.Join(dir, part))
 		if errors.Is(err, os.ErrNotExist) {
 			return strings.Join(parts, "/"), nil, nil
 		}
 		if err != nil {
+			if runtime.GOOS == "windows" && strings.ContainsAny(part, "*?") {
+				return "", nil, fmt.Errorf("%s contains wildcard characters; Grove does not expand wildcards itself (pass file or folder paths)", target)
+			}
 			return "", nil, err
 		}
-		if parts[i], err = nameOnDisk(dir, part, info); err != nil {
+		if parts[i], err = l.nameOnDisk(dir, part, info); err != nil {
 			return "", nil, err
 		}
 		if err := object.ValidateEntryName(parts[i]); err != nil {
@@ -99,20 +126,25 @@ func Locate(top, target string) (string, os.FileInfo, error) {
 	return strings.Join(parts, "/"), nil, nil
 }
 
-// nameOnDisk returns how dir spells the entry that name opened, which can
-// differ in letter case on Windows and macOS.
-func nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range entries {
-		if e.Name() == name {
-			return name, nil
+func (l *Locator) nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
+	listing, ok := l.cache[dir]
+	if !ok {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return "", err
 		}
+		exact := make(map[string]bool, len(entries))
+		for _, e := range entries {
+			exact[e.Name()] = true
+		}
+		listing = dirListing{exact: exact, entries: entries}
+		l.cache[dir] = listing
+	}
+	if listing.exact[name] {
+		return name, nil
 	}
 	found := name
-	for _, e := range entries {
+	for _, e := range listing.entries {
 		if other, err := e.Info(); err == nil && os.SameFile(other, info) {
 			found = e.Name()
 			if strings.EqualFold(found, name) {
@@ -121,6 +153,12 @@ func nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
 		}
 	}
 	return found, nil
+}
+
+// nameOnDisk returns how dir spells the entry that name opened, which can
+// differ in letter case on Windows and macOS.
+func nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
+	return NewLocator(dir).nameOnDisk(dir, name, info)
 }
 
 // File is one regular file found in the project.
@@ -221,20 +259,68 @@ func (s pathSet) holds(dir, name string) bool {
 // does not ignore. It skips .grove and .git, and skips links and special files
 // with a warning.
 func Files(top, dir string, ig Ignore, listed Listed, warn io.Writer) ([]File, error) {
-	return walk(top, dir, ig, listed, warn, ig.Ignored(dir, true))
+	return walk(top, dir, readFolder(top, dir), ig, listed, warn, ig.Ignored(dir, true), false)
 }
 
-func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored bool) ([]File, error) {
+// filesForStatus behaves like Files, except that a completely untracked folder
+// (one containing no listed files) is reported as a single "dir/" entry as soon
+// as one non-ignored regular file is found inside it, avoiding scanning huge
+// untracked trees like node_modules.
+func filesForStatus(top, dir string, ig Ignore, listed Listed, warn io.Writer) ([]File, error) {
+	return walk(top, dir, readFolder(top, dir), ig, listed, warn, ig.Ignored(dir, true), true)
+}
+
+// folder is what listing one folder gave.
+type folder struct {
+	entries []os.DirEntry
+	err     error
+}
+
+func readFolder(top, dir string) folder {
 	entries, err := os.ReadDir(filepath.Join(top, filepath.FromSlash(dir)))
-	if err != nil {
-		return nil, err
+	return folder{entries, err}
+}
+
+// isRepository reports whether name is that of repository metadata, which is
+// never tracked, whatever its letter case.
+func isRepository(name string) bool {
+	return strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git")
+}
+
+func walk(top, dir string, here folder, ig Ignore, listed Listed, warn io.Writer, inIgnored, stopUntracked bool) ([]File, error) {
+	if here.err != nil {
+		if dir != "" && errors.Is(here.err, fs.ErrPermission) {
+			info := func() (os.FileInfo, error) { return os.Lstat(filepath.Join(top, filepath.FromSlash(dir))) }
+			if listed.dirs.find(top, dir, info) == "" {
+				fmt.Fprintf(warn, "warning: skipping unreadable folder %s: %v\n", dir, here.err)
+				return nil, nil
+			}
+		}
+		return nil, here.err
 	}
 
+	// Listing folders is much of the time a walk takes, so those below that are
+	// not ignored are listed several at a time. The rest stays in order.
+	var names []string
+	for _, de := range here.entries {
+		if name := de.Name(); de.IsDir() && !inIgnored && !isRepository(name) && !ig.match(name, true) {
+			names = append(names, name)
+		}
+	}
+	ahead := make([]folder, len(names))
+	_ = object.Each(len(names), func(i int) error {
+		ahead[i] = readFolder(top, path.Join(dir, names[i]))
+		return nil
+	})
+
 	var files []File
-	for _, de := range entries {
+	for _, de := range here.entries {
 		name := de.Name()
-		// Repository metadata is never tracked, whatever its letter case.
-		if strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git") {
+		var sub *folder // listed ahead
+		if len(names) > 0 && names[0] == name {
+			sub, names, ahead = &ahead[0], names[1:], ahead[1:]
+		}
+		if isRepository(name) {
 			continue
 		}
 		rel := name
@@ -256,11 +342,26 @@ func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored b
 		ignored := inIgnored || ig.match(name, de.IsDir())
 
 		if de.IsDir() {
+			hasListed := listed.dirs.find(top, rel, de.Info) != ""
 			// An ignored folder is only worth reading for the listed files in it.
-			if ignored && listed.dirs.find(top, rel, de.Info) == "" {
+			if ignored && !hasListed {
 				continue
 			}
-			inside, err := walk(top, rel, ig, listed, warn, ignored)
+			if sub == nil {
+				listing := readFolder(top, rel)
+				sub = &listing
+			}
+			if stopUntracked && !hasListed {
+				found, err := hasUntrackedFile(top, rel, *sub, ig, warn)
+				if err != nil {
+					return nil, err
+				}
+				if found {
+					files = append(files, File{Path: rel + "/"})
+				}
+				continue
+			}
+			inside, err := walk(top, rel, *sub, ig, listed, warn, ignored, stopUntracked)
 			if err != nil {
 				return nil, err
 			}
@@ -282,12 +383,56 @@ func walk(top, dir string, ig Ignore, listed Listed, warn io.Writer, inIgnored b
 			// Outside Windows each of these is a system call, so only listed
 			// files get one.
 			if as != "" {
-				if file.Info, err = de.Info(); err != nil {
+				info, err := de.Info()
+				if err != nil {
 					return nil, err
 				}
+				file.Info = info
 			}
 			files = append(files, file)
 		}
 	}
 	return files, nil
+}
+
+// hasUntrackedFile reports whether an untracked folder contains at least one
+// non-ignored regular file, stopping as soon as one is found.
+func hasUntrackedFile(top, dir string, here folder, ig Ignore, warn io.Writer) (bool, error) {
+	if here.err != nil {
+		if errors.Is(here.err, fs.ErrPermission) {
+			fmt.Fprintf(warn, "warning: skipping unreadable folder %s: %v\n", dir, here.err)
+			return false, nil
+		}
+		return false, here.err
+	}
+	var subdirs []string
+	for _, de := range here.entries {
+		name := de.Name()
+		if isRepository(name) {
+			continue
+		}
+		if de.IsDir() && strings.HasPrefix(name, ".grove-init-") {
+			continue
+		}
+		if object.ValidateEntryName(name) != nil {
+			continue
+		}
+		if ig.match(name, de.IsDir()) {
+			continue
+		}
+		if de.IsDir() {
+			subdirs = append(subdirs, dir+"/"+name)
+			continue
+		}
+		if de.Type().IsRegular() {
+			return true, nil
+		}
+	}
+	for _, sub := range subdirs {
+		found, err := hasUntrackedFile(top, sub, readFolder(top, sub), ig, warn)
+		if err != nil || found {
+			return found, err
+		}
+	}
+	return false, nil
 }

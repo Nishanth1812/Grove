@@ -83,6 +83,12 @@ func TestCompareThreeSnapshots(t *testing.T) {
 	if len(st.Untracked) != 0 {
 		t.Fatalf("untracked: %v", st.Untracked)
 	}
+	// Lists handed over out of order give the same answer.
+	slices.Reverse(committed)
+	slices.Reverse(staged)
+	if got := compare(t, top, committed, staged, "").Changes; !slices.Equal(got, want) {
+		t.Fatalf("reversed lists: %+v", got)
+	}
 }
 
 func TestCompareUntrackedFoldersAndIgnoredFiles(t *testing.T) {
@@ -181,7 +187,7 @@ func TestCompareDoesNotFollowAFolderThatBecameALink(t *testing.T) {
 	linkDir(t, outside, filepath.Join(top, "dir"))
 
 	st := compare(t, top, []index.Entry{e}, []index.Entry{e}, "")
-	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'D'}}
+	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'T'}}
 	if !slices.Equal(st.Changes, want) {
 		t.Fatalf("changes %+v", st.Changes)
 	}
@@ -214,7 +220,7 @@ func TestCompareLinkedFolderThatDiffersInCase(t *testing.T) {
 	}
 
 	st := compare(t, top, []index.Entry{e}, []index.Entry{e}, "")
-	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'D'}}
+	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'T'}}
 	if !slices.Equal(st.Changes, want) || !slices.Equal(st.Untracked, []string{"DIR/"}) {
 		t.Fatalf("changes %+v, untracked %v", st.Changes, st.Untracked)
 	}

@@ -2,6 +2,7 @@ package worktree_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -512,5 +513,78 @@ func TestCheckHandsOverWhatItWouldOverwrite(t *testing.T) {
 	s = worktree.Switch{Write: []index.Entry{stored(t, objects, "way/inside", "x")}, Keep: func(string, []byte) error { return nil }}
 	if err := s.Check(top, objects, nil, false); err == nil {
 		t.Error("a file in the way of a folder must be refused")
+	}
+}
+
+// Files are read several at a time, but the refusal, and what Keep is given,
+// are in the order of the paths, as if they were read one by one.
+func TestSwitchCheckReportsTheFirstPathInOrder(t *testing.T) {
+	top, objects := t.TempDir(), t.TempDir()
+	var s worktree.Switch
+	for i := range 40 {
+		name := fmt.Sprintf("f%02d", i)
+		writeData(t, filepath.Join(top, name), "mine")
+		s.Write = append(s.Write, stored(t, objects, name, "new"))
+	}
+	writeData(t, filepath.Join(top, "way"), "mine") // in the way of the last path
+	s.Write = append(s.Write, stored(t, objects, "way/inside", "x"))
+
+	for range 20 {
+		if err := s.Check(top, objects, nil, false); err == nil || !strings.HasPrefix(err.Error(), "f00 ") {
+			t.Fatalf("err = %v, want f00 refused", err)
+		}
+	}
+	var kept []string
+	s.Keep = func(path string, _ []byte) error {
+		kept = append(kept, path)
+		return nil
+	}
+	if err := s.Check(top, objects, nil, false); err == nil || !strings.HasPrefix(err.Error(), "way ") {
+		t.Fatalf("err = %v, want way refused", err)
+	}
+	if len(kept) != 40 || !slices.IsSorted(kept) {
+		t.Errorf("kept %q, want the 40 files before it, in order", kept)
+	}
+}
+
+func TestSwitchApplyDetectsConcurrentEditAfterCheck(t *testing.T) {
+	top, objects := t.TempDir(), t.TempDir()
+	from := []index.Entry{stored(t, objects, "a", "old"), stored(t, objects, "del", "bye")}
+	to := []index.Entry{stored(t, objects, "a", "new"), stored(t, objects, "created", "fresh")}
+	writeData(t, filepath.Join(top, "a"), "old")
+	writeData(t, filepath.Join(top, "del"), "bye")
+
+	// Concurrent modification before overwrite.
+	s, err := worktree.PlanSwitch(from, to, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(top, objects, from, false); err != nil {
+		t.Fatal(err)
+	}
+	writeData(t, filepath.Join(top, "a"), "concurrent user edit")
+	if _, err := s.Apply(top, objects, filepath.Join(t.TempDir(), "tmp")); err == nil {
+		t.Fatal("Apply overwrote a file modified after Check")
+	}
+	if got := folder(t, top)["a"]; got != "concurrent user edit" {
+		t.Fatalf("concurrent edit lost: got %q", got)
+	}
+
+	// Concurrent creation of an untracked file at a target write path.
+	writeData(t, filepath.Join(top, "a"), "old")
+	writeData(t, filepath.Join(top, "del"), "bye")
+	s, err = worktree.PlanSwitch(from, to, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(top, objects, from, false); err != nil {
+		t.Fatal(err)
+	}
+	writeData(t, filepath.Join(top, "created"), "untracked appeared")
+	if _, err := s.Apply(top, objects, filepath.Join(t.TempDir(), "tmp")); err == nil {
+		t.Fatal("Apply overwrote a file created after Check")
+	}
+	if got := folder(t, top)["created"]; got != "untracked appeared" {
+		t.Fatalf("created file lost: got %q", got)
 	}
 }
