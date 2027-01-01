@@ -780,3 +780,68 @@ func TestInterruptedMergeAbortReportsAbortRecovery(t *testing.T) {
 		t.Fatal("abort state not cleaned up")
 	}
 }
+
+func TestCrissCrossMergeWithHistoricalFileVsFolderSucceeds(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("base", []byte("base\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("branch", "side")
+
+	// Main creates file "d", side creates folder "d/x".
+	e.WriteFile("d", []byte("file\n"))
+	m1 := commitAll(e, "M1")
+	e.MustRunGrove("checkout", "side")
+	e.WriteFile("d/x", []byte("child\n"))
+	s1 := commitAll(e, "S1")
+	if err := os.RemoveAll(filepath.Join(e.Dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(e, "S2")
+	e.MustRunGrove("merge", m1)
+	if err := os.Remove(filepath.Join(e.Dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(e, "S3")
+
+	e.MustRunGrove("checkout", "main")
+	if err := os.Remove(filepath.Join(e.Dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(e, "M2")
+	e.MustRunGrove("merge", s1)
+	if err := os.RemoveAll(filepath.Join(e.Dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(e, "M3")
+
+	// Both tips are identical; merge preview and merge must succeed.
+	e.MustRunGrove("merge", "--preview", "side")
+	e.MustRunGrove("merge", "side")
+	assertNoMerge(t, e)
+}
+
+func TestRefusedMergeWritesNoStrayObjects(t *testing.T) {
+	t.Parallel()
+	e := initEnv(t)
+	e.WriteFile("base", []byte("base\n"))
+	e.WriteFile("d", []byte("a\nb\nc\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "side")
+	e.WriteFile("d", []byte("a\nb\nother\n"))
+	commitAll(e, "side")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("d", []byte("mine\nb\nc\n"))
+	commitAll(e, "main")
+
+	// Dirty working tree must refuse merge without creating merged blob objects.
+	e.WriteFile("base", []byte("dirty\n"))
+	before, _ := filepath.Glob(filepath.Join(e.Dir, ".grove", "objects", "??", "*"))
+	if res := e.RunGrove("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("expected dirty merge refusal")
+	}
+	after, _ := filepath.Glob(filepath.Join(e.Dir, ".grove", "objects", "??", "*"))
+	if len(after) != len(before) {
+		t.Fatalf("refused merge wrote %d stray objects", len(after)-len(before))
+	}
+}

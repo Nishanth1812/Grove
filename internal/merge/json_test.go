@@ -162,3 +162,30 @@ func TestJSONRandom(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONAllowsValidReplacementCharacterAndSurrogatePairs(t *testing.T) {
+	// Valid \ufffd escape must still use semantic JSON merge (arrays stay indivisible).
+	base := []byte("{\n  \"note\": \"\\ufffd\",\n  \"arr\": [\n    1,\n    2,\n    3\n  ]\n}\n")
+	ours := []byte("{\n  \"note\": \"\\ufffd\",\n  \"arr\": [\n    0,\n    2,\n    3\n  ]\n}\n")
+	theirs := []byte("{\n  \"note\": \"\\ufffd\",\n  \"arr\": [\n    1,\n    2,\n    4\n  ]\n}\n")
+	got, clash, ok := merge.JSON(base, ours, theirs)
+	if !ok || got != nil || !strings.Contains(clash, `"arr"`) {
+		t.Fatalf("expected JSON semantic clash on arr with valid \\ufffd: ok=%v clash=%q got=%q", ok, clash, got)
+	}
+
+	// Valid surrogate pair (emoji) and literal U+FFFD should merge cleanly.
+	b2 := []byte(`{"e":"\ud83d\ude00","r":"` + "\ufffd" + `","a":1}`)
+	o2 := []byte(`{"e":"\ud83d\ude00","r":"` + "\ufffd" + `","a":2}`)
+	t2 := []byte(`{"e":"\ud83d\ude00","r":"` + "\ufffd" + `","a":1,"b":3}`)
+	got, clash, ok = merge.JSON(b2, o2, t2)
+	if !ok || clash != "" || !strings.Contains(string(got), `"b":3`) {
+		t.Fatalf("valid surrogate pair + literal U+FFFD failed: ok=%v clash=%q got=%q", ok, clash, got)
+	}
+
+	// Lone low surrogate and two high surrogates must still be rejected.
+	for _, bad := range []string{`{"a":"\udc00"}`, `{"a":"\ud800\ud800"}`, `{"a":"\ud800x"}`} {
+		if _, _, ok := merge.JSON([]byte(bad), []byte(bad), []byte(bad)); ok {
+			t.Errorf("accepted malformed surrogate %s", bad)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -64,10 +65,66 @@ func (n *node) object() bool {
 	return ok
 }
 
+// hasLoneSurrogate reports whether raw valid JSON contains an unpaired UTF-16
+// surrogate escape (\uD800..\uDFFF) inside any string literal. Go's JSON
+// decoder replaces unpaired surrogates with U+FFFD without returning an error,
+// so we check the raw escapes directly while still allowing legitimate U+FFFD
+// (\ufffd or literal UTF-8).
+func hasLoneSurrogate(data []byte) bool {
+	inString := false
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if !inString {
+			if c == '"' {
+				inString = true
+			}
+			continue
+		}
+		if c == '"' {
+			inString = false
+			continue
+		}
+		if c != '\\' {
+			continue
+		}
+		i++
+		if i >= len(data) {
+			return true
+		}
+		if data[i] != 'u' {
+			continue
+		}
+		if i+4 >= len(data) {
+			return true
+		}
+		v, err := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
+		if err != nil {
+			return true
+		}
+		i += 4
+		switch {
+		case v >= 0xD800 && v <= 0xDBFF:
+			// High surrogate must be followed immediately by a low surrogate \uDC00..\uDFFF.
+			if i+6 >= len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
+				return true
+			}
+			low, err := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
+			if err != nil || low < 0xDC00 || low > 0xDFFF {
+				return true
+			}
+			i += 6
+		case v >= 0xDC00 && v <= 0xDFFF:
+			return true
+		}
+	}
+	return false
+}
+
 // parseJSON refuses whatever could make two different files look alike: a key
-// written twice, and text that the decoder would replace by U+FFFD.
+// written twice, and unpaired surrogate escapes that the decoder would replace
+// with U+FFFD.
 func parseJSON(data []byte) (*node, bool) {
-	if !utf8.Valid(data) || !json.Valid(data) {
+	if !utf8.Valid(data) || !json.Valid(data) || hasLoneSurrogate(data) {
 		return nil, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -82,7 +139,7 @@ func parseJSON(data []byte) (*node, bool) {
 	ok := true
 	token := func() any {
 		t, err := dec.Token()
-		if s, is := t.(string); err != nil || is && strings.ContainsRune(s, utf8.RuneError) {
+		if err != nil {
 			ok = false
 		}
 		return t
@@ -219,10 +276,16 @@ func (s *splicer) object(path []string, base, o, t *node) (text []byte, value an
 		first = next
 	}
 
-	after := 0 // where their next new member goes
+	pos := make(map[string]int, len(items))
+	for i, it := range items {
+		pos[it.key] = i
+	}
+	inserts := make([][]item, len(items)+1)
+	insertedCount := 0
+	slot := 0 // index in items before which their next new member goes
 	for _, m := range t.members {
-		if i := slices.IndexFunc(items, func(it item) bool { return it.key == m.key }); i >= 0 {
-			after = i + 1
+		if i, found := pos[m.key]; found {
+			slot = i + 1
 			continue
 		}
 		if o.keys[m.key] != nil {
@@ -235,8 +298,8 @@ func (s *splicer) object(path []string, base, o, t *node) (text []byte, value an
 			return nil, nil, clashed(append(path, m.key))
 		}
 		// Behind what we added at the same place.
-		for after < len(items) && items[after].added {
-			after++
+		for slot < len(items) && items[slot].added {
+			slot++
 		}
 		sep := colon
 		if sep == "" {
@@ -247,9 +310,18 @@ func (s *splicer) object(path []string, base, o, t *node) (text []byte, value an
 			at = next[i+1:]
 		}
 		body := string(s.theirs[m.start:m.keyEnd]) + sep + string(s.take(m.v, m.start, at))
-		items = slices.Insert(items, after, item{key: m.key, body: body})
+		inserts[slot] = append(inserts[slot], item{key: m.key, body: body})
 		values[m.key] = m.v.value
-		after++
+		insertedCount++
+	}
+	if insertedCount > 0 {
+		merged := make([]item, 0, len(items)+insertedCount)
+		for i, it := range items {
+			merged = append(merged, inserts[i]...)
+			merged = append(merged, it)
+		}
+		merged = append(merged, inserts[len(items)]...)
+		items = merged
 	}
 
 	if len(items) == 0 {

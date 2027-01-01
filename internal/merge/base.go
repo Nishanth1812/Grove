@@ -3,10 +3,30 @@ package merge
 
 import (
 	"cmp"
+	"container/heap"
 	"slices"
 
 	"github.com/Nishanth1812/grove/internal/object"
 )
+
+type commitHeap struct {
+	ids     []string
+	commits map[string]object.Commit
+}
+
+func (h commitHeap) Len() int { return len(h.ids) }
+func (h commitHeap) Less(i, j int) bool {
+	x, y := h.ids[i], h.ids[j]
+	return cmp.Or(h.commits[y].Committer.When.Compare(h.commits[x].Committer.When), cmp.Compare(x, y)) < 0
+}
+func (h commitHeap) Swap(i, j int) { h.ids[i], h.ids[j] = h.ids[j], h.ids[i] }
+func (h *commitHeap) Push(x any)   { h.ids = append(h.ids, x.(string)) }
+func (h *commitHeap) Pop() any {
+	n := len(h.ids)
+	x := h.ids[n-1]
+	h.ids = h.ids[:n-1]
+	return x
+}
 
 // Bases returns the best common ancestors of commits a and b: those that no
 // other common ancestor descends from, newest first. There is usually one, none
@@ -41,17 +61,29 @@ func Bases(read func(id string) (object.Commit, error), a, b string) ([]string, 
 	}
 
 	marks := make(map[string]int)
-	var queue []string // commits whose marks their parents do not have yet, newest first
+	inQueue := make(map[string]bool)
+	q := commitHeap{commits: commits}
+	nonOld := 0
 	mark := func(id string, m int) error {
-		if marks[id]|m == marks[id] {
+		prev := marks[id]
+		next := prev | m
+		if next == prev {
 			return nil
 		}
 		if _, err := load(id); err != nil {
 			return err
 		}
-		marks[id] |= m
-		if i, queued := slices.BinarySearchFunc(queue, id, newest); !queued {
-			queue = slices.Insert(queue, i, id)
+		marks[id] = next
+		if inQueue[id] {
+			if prev&old == 0 && next&old != 0 {
+				nonOld--
+			}
+		} else {
+			inQueue[id] = true
+			heap.Push(&q, id)
+			if next&old == 0 {
+				nonOld++
+			}
 		}
 		return nil
 	}
@@ -63,10 +95,13 @@ func Bases(read func(id string) (object.Commit, error), a, b string) ([]string, 
 	}
 
 	var common []string
-	for slices.ContainsFunc(queue, func(id string) bool { return marks[id]&old == 0 }) {
-		id := queue[0]
-		queue = queue[1:]
+	for nonOld > 0 {
+		id := heap.Pop(&q).(string)
+		delete(inQueue, id)
 		m := marks[id]
+		if m&old == 0 {
+			nonOld--
+		}
 		if m == ofA|ofB {
 			common = append(common, id)
 			m |= old

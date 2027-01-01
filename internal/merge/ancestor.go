@@ -27,11 +27,19 @@ func BaseName(found []string) string {
 // The same commits always give the same result.
 func Ancestor(blobs Blobs, found []string, read func(id string) (object.Commit, error), files func(id string) ([]index.Entry, error)) ([]index.Entry, error) {
 	made := make(map[string]object.Commit) // stand for ancestors merged so far
+	commitCache := make(map[string]object.Commit)
 	history := func(id string) (object.Commit, error) {
 		if c, ok := made[id]; ok {
 			return c, nil
 		}
-		return read(id)
+		if c, ok := commitCache[id]; ok {
+			return c, nil
+		}
+		c, err := read(id)
+		if err == nil {
+			commitCache[id] = c
+		}
+		return c, err
 	}
 	var combine func(ids []string, depth int) ([]index.Entry, error)
 	combine = func(ids []string, depth int) ([]index.Entry, error) {
@@ -59,10 +67,12 @@ func Ancestor(blobs Blobs, found []string, read func(id string) (object.Commit, 
 			if err != nil {
 				return nil, err
 			}
-			res, err := Files(blobs, base, merged, next, Labels{
+			// Virtual ancestors are never checked out to disk, so historical
+			// file-versus-folder clashes between ancestors must not block a merge.
+			res, err := mergeFiles(blobs, base, merged, next, Labels{
 				Ours: "Temporary merge branch 1", Base: BaseName(below), Theirs: "Temporary merge branch 2",
 				Extra: 2 * depth, // longer markers, to tell them from the outer ones
-			})
+			}, false)
 			if err != nil {
 				return nil, err
 			}

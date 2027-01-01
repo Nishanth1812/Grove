@@ -115,17 +115,36 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 		fmt.Fprintln(c.stdout, "Already up to date.")
 		return nil
 	}
-	ours, res, err := planMerge(r, m, found, nil)
+	// Check cleanliness before running the merge so a refused merge does no
+	// heavy merge work and writes no stray objects.
+	ours, err := commitFiles(r, m.Ours)
 	if err != nil {
 		return err
 	}
-	s, staged, err := mergeSwitch(c, r, m, found, ours, res, nil)
+	staged, err := loadIndex(r)
 	if err != nil {
 		return err
 	}
+	if err := clean(c, r, "merge", ours, staged); err != nil {
+		return err
+	}
+	held := map[string][]byte{}
+	_, res, err := planMergeWithOurs(r, m, found, held, ours)
+	if err != nil {
+		return err
+	}
+	s, _, err := mergeSwitchWithStaged(c, r, m, found, ours, res, staged, held)
+	if err != nil {
+		return err
+	}
+	// All checks passed: now persist any newly merged blobs needed by the result.
+	if err := storeHeldBlobs(r.Path("objects"), held, res); err != nil {
+		return err
+	}
+	s.Unstored = nil
 	// The order matters: with a merge recorded and no switch pending, the files
 	// are all in place, and commit may finish it.
-	if err := refs.BeginAbort(r); err != nil {
+	if err := refs.BeginSwitch(r, m.Theirs); err != nil {
 		return err
 	}
 	if err := refs.BeginMerge(r, m); err != nil {
@@ -133,6 +152,27 @@ func startMerge(c *cli, r *repo.Repo, head refs.Head, name string) error {
 		return errors.Join(err, refs.EndSwitch(r))
 	}
 	return finishMerge(c, r, head, m, found, s, res, staged)
+}
+
+func storeHeldBlobs(objectsDir string, held map[string][]byte, res merge.Result) error {
+	if len(held) == 0 {
+		return nil
+	}
+	needed := make(map[string][]byte)
+	for _, e := range slices.Concat(res.Folder, res.Staged) {
+		if data, ok := held[e.ID]; ok {
+			needed[e.ID] = data
+		}
+	}
+	ids := make([]string, 0, len(needed))
+	for id := range needed {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return object.Each(len(ids), func(i int) error {
+		_, err := object.Write(objectsDir, object.TypeBlob, needed[ids[i]])
+		return err
+	})
 }
 
 // describeMerge looks up what merging name into head means: the record it would
@@ -176,6 +216,10 @@ func mergeSwitch(c *cli, r *repo.Repo, m refs.Merge, found []string, ours []inde
 	if err := clean(c, r, "merge", ours, staged); err != nil {
 		return s, nil, err
 	}
+	return mergeSwitchWithStaged(c, r, m, found, ours, res, staged, unstored)
+}
+
+func mergeSwitchWithStaged(c *cli, r *repo.Repo, m refs.Merge, found []string, ours []index.Entry, res merge.Result, staged []index.Entry, unstored map[string][]byte) (s worktree.Switch, _ []index.Entry, err error) {
 	foldCase := worktree.FoldsCase(r.GroveDir)
 	if s, err = worktree.PlanSwitch(ours, res.Folder, foldCase); err != nil {
 		return s, nil, err
@@ -223,17 +267,48 @@ func mergeBases(r *repo.Repo, m refs.Merge) ([]string, error) {
 // gives the same answer however far the merge got. The contents it combines are
 // stored, or kept in held if that is not nil.
 func planMerge(r *repo.Repo, m refs.Merge, found []string, held map[string][]byte) (ours []index.Entry, res merge.Result, err error) {
+	return planMergeWithOurs(r, m, found, held, nil)
+}
+
+func planMergeWithOurs(r *repo.Repo, m refs.Merge, found []string, held map[string][]byte, knownOurs []index.Entry) (ours []index.Entry, res merge.Result, err error) {
 	blobs := merge.Blobs{Dir: r.Path("objects"), Held: held}
-	base, err := merge.Ancestor(blobs, found,
-		func(id string) (object.Commit, error) { return readCommit(r, id) },
-		func(id string) ([]index.Entry, error) { return commitFiles(r, id) })
+	commitCache := make(map[string]object.Commit)
+	fileCache := make(map[string][]index.Entry)
+	if knownOurs != nil {
+		fileCache[m.Ours] = knownOurs
+	}
+	getCommit := func(id string) (object.Commit, error) {
+		if c, ok := commitCache[id]; ok {
+			return c, nil
+		}
+		c, err := readCommit(r, id)
+		if err == nil {
+			commitCache[id] = c
+		}
+		return c, err
+	}
+	getFiles := func(id string) ([]index.Entry, error) {
+		if entries, ok := fileCache[id]; ok {
+			return entries, nil
+		}
+		c, err := getCommit(id)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := index.ReadTree(r.Path("objects"), c.Tree)
+		if err == nil {
+			fileCache[id] = entries
+		}
+		return entries, err
+	}
+	base, err := merge.Ancestor(blobs, found, getCommit, getFiles)
 	if err != nil {
 		return nil, res, err
 	}
-	if ours, err = commitFiles(r, m.Ours); err != nil {
+	if ours, err = getFiles(m.Ours); err != nil {
 		return nil, res, err
 	}
-	theirs, err := commitFiles(r, m.Theirs)
+	theirs, err := getFiles(m.Theirs)
 	if err != nil {
 		return nil, res, err
 	}
