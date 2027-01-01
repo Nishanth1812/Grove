@@ -39,8 +39,8 @@ func TestWriteThenReadKeepsEveryFieldSortedByPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), "grove-index 1\n") || strings.Count(string(data), "\n") != 4 {
-		t.Fatalf("want a version line and one line per file:\n%s", data)
+	if !strings.HasPrefix(string(data), "grove-index 2\n") || strings.Count(string(data), "\n") != 5 {
+		t.Fatalf("want a version 2 line, three entries, and an integrity trailer:\n%s", data)
 	}
 }
 
@@ -66,7 +66,10 @@ func TestReadRefusesDamagedOrUnsafeLists(t *testing.T) {
 	cases := map[string]string{
 		"empty file":          "",
 		"no version":          line("a"),
-		"newer version":       "grove-index 2\n" + line("a"),
+		"newer version":       "grove-index 3\n" + line("a"),
+		"v2 without trailer":  "grove-index 2\n" + line("a"),
+		"v2 bad checksum":     "grove-index 2\n" + line("a") + "end 1 " + strings.Repeat("0", 40) + "\n",
+		"v2 bad count":        "grove-index 2\n" + line("a") + "end 2 " + strings.Repeat("0", 40) + "\n",
 		"cut off":             "grove-index 1\n100644 " + id + " 6 0 \"a\"",
 		"missing field":       "grove-index 1\n100644 " + id + " 6 \"a\"\n",
 		"folder mode":         "grove-index 1\n40000 " + id + " 6 0 \"a\"\n",
@@ -324,5 +327,59 @@ func TestReadTreeReportsTheFirstBrokenFolder(t *testing.T) {
 		if _, err := index.ReadTree(objects, root); err == nil || !strings.Contains(err.Error(), deep) {
 			t.Fatalf("err = %v, want the tree %s", err, deep)
 		}
+	}
+}
+
+func TestV2DetectsLineBoundaryTruncationAndPreservesExistingV1(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "grove-index")
+	entries := []index.Entry{
+		{Mode: object.ModeFile, ID: id, Size: 1, MTime: 10, Path: "a"},
+		{Mode: object.ModeFile, ID: id, Size: 2, MTime: 20, Path: "b"},
+	}
+	if err := index.Write(file, entries); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Removing the last complete entry line (plus trailer) must be detected.
+	lines := strings.Split(string(raw), "\n")
+	truncated := strings.Join(lines[:2], "\n") + "\n"
+	if err := os.WriteFile(file, []byte(truncated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.Read(file); err == nil {
+		t.Fatal("truncated v2 index was accepted")
+	}
+
+	// Removing only the final entry while keeping the trailer must fail count/checksum.
+	withoutLast := lines[0] + "\n" + lines[1] + "\n" + lines[3] + "\n"
+	if err := os.WriteFile(file, []byte(withoutLast), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.Read(file); err == nil {
+		t.Fatal("v2 index with missing entry was accepted")
+	}
+
+	// Existing v1 index must remain v1 on rewrite (no automatic upgrade).
+	v1File := filepath.Join(t.TempDir(), "grove-index")
+	v1Content := "grove-index 1\n100644 " + id + " 1 10 \"a\"\n"
+	if err := os.WriteFile(v1File, []byte(v1Content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := index.Write(v1File, entries); err != nil {
+		t.Fatal(err)
+	}
+	gotRaw, err := os.ReadFile(v1File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(gotRaw), "grove-index 1\n") {
+		t.Fatalf("existing v1 index was upgraded:\n%s", gotRaw)
+	}
+	got, err := index.Read(v1File)
+	if err != nil || !slices.Equal(got, entries) {
+		t.Fatalf("v1 roundtrip: got=%+v err=%v", got, err)
 	}
 }

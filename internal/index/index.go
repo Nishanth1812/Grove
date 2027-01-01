@@ -1,15 +1,23 @@
 // Package index reads and writes the staging list, .grove/grove-index: what
 // goes into the next commit.
 //
-// The file is a version line followed by one line per file, sorted by path:
+// Format version 1 is a version line followed by one line per file, sorted by
+// path:
 //
 //	<mode> <blob ID> <size> <modified, Unix nanoseconds> "<path>"
+//
+// Format version 2 appends an integrity trailer after the entries so that
+// truncation (even at a line boundary) or corruption is detected:
+//
+//	end <entry count> <sha1 hex of header and entry lines>
 //
 // Paths are relative to the top of the project, use forward slashes and are
 // quoted as Go strings, so any file name fits on one line.
 package index
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -25,7 +33,10 @@ import (
 // real Git would read as its own when a test renames .grove to .git.
 const FileName = "grove-index"
 
-const header = "grove-index 1"
+const (
+	headerV1 = "grove-index 1"
+	headerV2 = "grove-index 2"
+)
 
 // Entry is one staged file. Size and MTime describe the file when it was added;
 // MTime is 0 when there is no time to trust, and then Size means nothing.
@@ -70,15 +81,47 @@ func Read(file string) ([]Entry, error) {
 
 func parse(data string) ([]Entry, error) {
 	lines := strings.Split(data, "\n")
-	if lines[0] != header {
+	var v2 bool
+	switch lines[0] {
+	case headerV1:
+		v2 = false
+	case headerV2:
+		v2 = true
+	default:
 		return nil, fmt.Errorf("unsupported version line %q", lines[0])
 	}
 	if len(lines) < 2 || lines[len(lines)-1] != "" {
 		return nil, errors.New("the file is cut off")
 	}
 
-	entries := make([]Entry, 0, len(lines)-2)
-	for _, line := range lines[1 : len(lines)-1] {
+	entryLines := lines[1 : len(lines)-1]
+	if v2 {
+		if len(entryLines) == 0 {
+			return nil, errors.New("missing integrity trailer")
+		}
+		trailer := entryLines[len(entryLines)-1]
+		entryLines = entryLines[:len(entryLines)-1]
+		rest, ok := strings.CutPrefix(trailer, "end ")
+		if !ok {
+			return nil, errors.New("missing integrity trailer")
+		}
+		countStr, sumStr, ok := strings.Cut(rest, " ")
+		if !ok || strings.Contains(sumStr, " ") {
+			return nil, fmt.Errorf("bad integrity trailer %q", trailer)
+		}
+		count, err := strconv.Atoi(countStr)
+		if err != nil || count != len(entryLines) || strconv.Itoa(count) != countStr {
+			return nil, fmt.Errorf("entry count mismatch: trailer says %q, got %d", countStr, len(entryLines))
+		}
+		bodyLen := len(data) - len(trailer) - 1
+		sum := sha1.Sum([]byte(data[:bodyLen]))
+		if hex.EncodeToString(sum[:]) != sumStr {
+			return nil, errors.New("checksum mismatch")
+		}
+	}
+
+	entries := make([]Entry, 0, len(entryLines))
+	for _, line := range entryLines {
 		// Cut by hand, as SplitN allocates for every line.
 		var fields [5]string
 		ok := true
@@ -134,12 +177,34 @@ func check(entries []Entry) error {
 	return nil
 }
 
-func encode(sorted []Entry) []byte {
-	out := []byte(header + "\n")
+func encodeV1(sorted []Entry) []byte {
+	out := []byte(headerV1 + "\n")
 	for _, e := range sorted {
 		out = fmt.Appendf(out, "%s %s %d %d %s\n", e.Mode, e.ID, e.Size, e.MTime, strconv.Quote(e.Path))
 	}
 	return out
+}
+
+func encodeV2(sorted []Entry) []byte {
+	out := []byte(headerV2 + "\n")
+	for _, e := range sorted {
+		out = fmt.Appendf(out, "%s %s %d %d %s\n", e.Mode, e.ID, e.Size, e.MTime, strconv.Quote(e.Path))
+	}
+	sum := sha1.Sum(out)
+	return fmt.Appendf(out, "end %d %s\n", len(sorted), hex.EncodeToString(sum[:]))
+}
+
+// existingV1 reports whether file already exists on disk in format version 1,
+// so existing repositories are not upgraded automatically.
+func existingV1(file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var buf [len(headerV1) + 1]byte
+	n, _ := f.Read(buf[:])
+	return string(buf[:n]) == headerV1+"\n"
 }
 
 // Encode gives a list, in path order, without the sizes and times of its files,
@@ -149,7 +214,7 @@ func Encode(entries []Entry) []byte {
 	for i := range plain {
 		plain[i].Size, plain[i].MTime = 0, 0
 	}
-	return encode(plain)
+	return encodeV1(plain)
 }
 
 // Decode reads and checks a list made by Encode.
@@ -158,7 +223,8 @@ func Decode(data []byte) ([]Entry, error) {
 }
 
 // Write replaces the staging list through a temporary file and a rename, so a
-// crash leaves either the old list or the new one.
+// crash leaves either the old list or the new one. New lists use format version
+// 2 with an integrity trailer; existing version 1 lists keep version 1.
 func Write(file string, entries []Entry) error {
 	sorted := slices.Clone(entries)
 	slices.SortFunc(sorted, func(a, b Entry) int { return strings.Compare(a.Path, b.Path) })
@@ -166,7 +232,13 @@ func Write(file string, entries []Entry) error {
 		return fmt.Errorf("write staging list: %w", err)
 	}
 
-	if err := repo.WriteFileAtomic(file, encode(sorted)); err != nil {
+	var out []byte
+	if existingV1(file) {
+		out = encodeV1(sorted)
+	} else {
+		out = encodeV2(sorted)
+	}
+	if err := repo.WriteFileAtomic(file, out); err != nil {
 		return fmt.Errorf("write staging list: %w", err)
 	}
 	return nil
