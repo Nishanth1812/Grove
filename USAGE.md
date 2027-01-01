@@ -68,7 +68,7 @@ build/
 - Ignoring only hides untracked files. A file you already staged stays tracked.
 - Save the file as UTF-8.
 
-`add` also warns, on stderr, about files that look as if they shouldn't be committed: ones named `.env` or `id_rsa` or ending in `.pem`, ones holding a private key, and ones over 50 MB. It's a warning only, and the file is staged; `grove rm --cached <file>` takes it off again. Each is mentioned when it's new or has changed. The list is short on purpose and misses plenty, `.env.local` among them, so keep using `.groveignore`.
+`add` also warns, on stderr, about files that look as if they shouldn't be committed: ones named `.env` or `id_rsa` or ending in `.pem`, ones holding a private key, ones over 50 MB, and conflicted files that still contain conflict markers. It's a warning only, and the file is staged; `grove rm --cached <file>` takes a new file off again, and `grove undo` reverses staging a tracked file. Each is mentioned when it's new or has changed. The list is short on purpose and misses plenty, `.env.local` among them, so keep using `.groveignore`.
 
 ## Comparing versions
 
@@ -200,7 +200,7 @@ Write dates as `<unix-seconds> <+HHMM>`, for example `1700000000 +0530`.
 - Commands that change files, branches or the staging list first take `.grove/lock`. If a command was killed and left the lock behind, make sure no other Grove command is running, then delete it.
 - Grove doesn't follow links inside `.grove`. It refuses a repository that has one where a file or folder should be.
 - What `grove undo` works from is in `.grove/undo/`.
-- The staging list is `.grove/grove-index`. Repositories made by earlier versions don't have one, so Grove builds it from the current commit.
+- The staging list is `.grove/grove-index`. New repositories write format version 2 with an entry count and SHA-1 integrity trailer; existing version 1 lists continue to be read and preserved without automatic upgrade, and repositories made before there was a staging list build it from the current commit.
 
 ## Scripts and agents
 
@@ -223,7 +223,7 @@ Grove is predictable to drive from a script or an AI agent:
 ```
 
 - `branch` is `""` when `HEAD` is detached, and `head` is `""` before the first commit.
-- `merging` names what is being merged. `unfinished` is `merge`, `switch`, `undo` or `redo` when one was cut short.
+- `merging` names what is being merged. `unfinished` is `merge`, `abort`, `switch`, `undo` or `redo` when one was cut short.
 - `staged` and `unstaged` hold the two letters of `--short`, with `""` for no change.
 
 `log --json` prints a list, newest first, of `{"id", "parents", "author": {"name", "email", "date"}, "message"}`.
