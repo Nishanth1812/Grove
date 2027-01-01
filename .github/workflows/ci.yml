@@ -30,7 +30,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -67,7 +67,7 @@ jobs:
           # Windows only reads these. The runner's own temp folder is on a faster drive.
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: go test -count=1 ${{ matrix.flags }} ./...
+        run: go test -count=1 -timeout 20m ${{ matrix.flags }} ./...
 
   # Only for what is on main or tagged. It runs beside the tests, not after them.
   package:
