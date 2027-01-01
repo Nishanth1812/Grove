@@ -187,7 +187,7 @@ func TestCompareDoesNotFollowAFolderThatBecameALink(t *testing.T) {
 	linkDir(t, outside, filepath.Join(top, "dir"))
 
 	st := compare(t, top, []index.Entry{e}, []index.Entry{e}, "")
-	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'D'}}
+	want := []worktree.Change{{Path: "dir/a.txt", Staged: ' ', Unstaged: 'T'}}
 	if !slices.Equal(st.Changes, want) {
 		t.Fatalf("changes %+v", st.Changes)
 	}

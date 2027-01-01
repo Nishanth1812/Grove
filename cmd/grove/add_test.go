@@ -888,8 +888,8 @@ func TestAddOfAFolderThatChangedCaseDropsWhatLeftIt(t *testing.T) {
 	}
 }
 
-// add goes by size and time, as status does, so an unchanged file is not read
-// again. What it cannot go by is read.
+// Directory walks go by size and time, as status does, so an unchanged file is
+// not read again. Explicitly named files and untrusted times are always read.
 func TestAddReadsOnlyWhatMayHaveChanged(t *testing.T) {
 	env := testutil.New(t)
 	env.MustRunGrove("init")
@@ -902,9 +902,9 @@ func TestAddReadsOnlyWhatMayHaveChanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	add := func(want, when string) {
+	checkStaged := func(args []string, want, when string) {
 		t.Helper()
-		env.MustRunGrove("add", "a.txt")
+		env.MustRunGrove(args...)
 		id, err := object.Hash(object.TypeBlob, []byte(want))
 		if err != nil {
 			t.Fatal(err)
@@ -914,15 +914,18 @@ func TestAddReadsOnlyWhatMayHaveChanged(t *testing.T) {
 		}
 	}
 	write("alpha\n", then)
-	add("alpha\n", "first add")
+	checkStaged([]string{"add", "a.txt"}, "alpha\n", "first add")
 
-	// Changing content but neither size nor time shows that it is not read.
+	// Changing content but neither size nor time is skipped by a directory walk,
+	// while explicitly naming the file always reads and stages its current content.
 	write("ALPHA\n", then)
-	add("alpha\n", "same size and time")
+	checkStaged([]string{"add", "."}, "alpha\n", "dir walk same size and time")
+	checkStaged([]string{"add", "a.txt"}, "ALPHA\n", "explicit file same size and time")
+
 	write("Alpha\n", then.Add(time.Second))
-	add("Alpha\n", "same size, another time")
+	checkStaged([]string{"add", "."}, "Alpha\n", "same size, another time")
 	write("alphabet\n", then.Add(time.Second))
-	add("alphabet\n", "another size, same time")
+	checkStaged([]string{"add", "."}, "alphabet\n", "another size, same time")
 
 	// A blob that is gone is stored again.
 	id, err := object.Hash(object.TypeBlob, []byte("alphabet\n"))
@@ -933,7 +936,7 @@ func TestAddReadsOnlyWhatMayHaveChanged(t *testing.T) {
 	if err := os.Remove(blob); err != nil {
 		t.Fatal(err)
 	}
-	add("alphabet\n", "blob gone")
+	checkStaged([]string{"add", "."}, "alphabet\n", "blob gone")
 	if _, err := os.Stat(blob); err != nil {
 		t.Errorf("blob not stored again: %v", err)
 	}
@@ -949,5 +952,65 @@ func TestAddReadsOnlyWhatMayHaveChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	write("ALPHABET\n", then.Add(time.Second))
-	add("ALPHABET\n", "no trusted time")
+	checkStaged([]string{"add", "."}, "ALPHABET\n", "no trusted time")
+}
+
+func TestAddRefusesPartialCaseRenameOfFolder(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	e := initEnv(t)
+	e.WriteFile("Dir/a", []byte("a\n"))
+	e.WriteFile("Dir/b", []byte("b\n"))
+	commitAll(e, "base")
+
+	if err := os.Rename(filepath.Join(e.Dir, "Dir"), filepath.Join(e.Dir, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	// Staging only one file under the renamed folder would mix Dir/b and dir/a,
+	// creating a commit that cannot be checked out on this disk.
+	res := e.RunGrove("add", "dir/a")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "letter case") {
+		t.Fatalf("expected case-collision refusal, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	// Staging the whole folder succeeds and produces a checkout-safe commit.
+	e.MustRunGrove("add", "dir")
+	c2 := output(e, "commit", "-m", "renamed folder")
+	e.MustRunGrove("checkout", "HEAD")
+	e.MustRunGrove("checkout", c2)
+}
+
+func TestAddStagesDeletedFileUnderAlternateCase(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	e := initEnv(t)
+	e.WriteFile("a", []byte("one\n"))
+	commitAll(e, "base")
+	if err := os.Rename(filepath.Join(e.Dir, "a"), filepath.Join(e.Dir, "A")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(e.Dir, "A")); err != nil {
+		t.Fatal(err)
+	}
+	e.MustRunGrove("add", "A")
+	if got := output(e, "ls-files", "--stage"); got != "" {
+		t.Fatalf("expected deletion staged, got %q", got)
+	}
+}
+
+func TestAddWarnsWhenStagingUntouchedConflictMarkers(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("a", []byte("base\n"))
+	commitAll(e, "base")
+	e.MustRunGrove("checkout", "-b", "side")
+	e.WriteFile("a", []byte("side\n"))
+	commitAll(e, "side")
+	e.MustRunGrove("checkout", "main")
+	e.WriteFile("a", []byte("main\n"))
+	commitAll(e, "main")
+
+	if res := e.RunGrove("merge", "side"); res.ExitCode == 0 {
+		t.Fatal("expected conflict")
+	}
+	res := e.MustRunGrove("add", ".")
+	if !strings.Contains(res.Stderr, "conflict markers") {
+		t.Fatalf("expected warning about conflict markers, got stderr=%q", res.Stderr)
+	}
 }

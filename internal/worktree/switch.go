@@ -72,15 +72,15 @@ func PlanSwitch(from, to []index.Entry, foldCase bool) (Switch, error) {
 		}
 	}
 	if foldCase {
-		if err := caseClash(to); err != nil {
+		if err := CaseClash(to); err != nil {
 			return Switch{}, err
 		}
 	}
 	return s, nil
 }
 
-// caseClash reports two files or folders that only letter case tells apart.
-func caseClash(entries []index.Entry) error {
+// CaseClash reports two files or folders that only letter case tells apart.
+func CaseClash(entries []index.Entry) error {
 	seen := make(map[string]string, len(entries)) // lower-case path to path
 	for _, e := range entries {
 		for i := range len(e.Path) + 1 {
@@ -88,11 +88,51 @@ func caseClash(entries []index.Entry) error {
 				continue
 			}
 			name := e.Path[:i]
-			other, ok := seen[strings.ToLower(name)]
+			lower := strings.ToLower(name)
+			other, ok := seen[lower]
 			if ok && other != name {
 				return fmt.Errorf("%q and %q differ only in letter case, which this disk ignores", other, name)
 			}
-			seen[strings.ToLower(name)] = name
+			seen[lower] = name
+		}
+	}
+	return nil
+}
+
+// NewCaseClash reports a case collision introduced in after that was not
+// already present in before, so repositories created on case-sensitive disks
+// keep working while local case-only renames cannot stage unusable trees.
+func NewCaseClash(before, after []index.Entry) error {
+	prior := make(map[string]map[string]bool)
+	for _, e := range before {
+		for i := range len(e.Path) + 1 {
+			if i < len(e.Path) && e.Path[i] != '/' {
+				continue
+			}
+			name := e.Path[:i]
+			lower := strings.ToLower(name)
+			if prior[lower] == nil {
+				prior[lower] = map[string]bool{}
+			}
+			prior[lower][name] = true
+		}
+	}
+	seen := make(map[string]string, len(after))
+	for _, e := range after {
+		for i := range len(e.Path) + 1 {
+			if i < len(e.Path) && e.Path[i] != '/' {
+				continue
+			}
+			name := e.Path[:i]
+			lower := strings.ToLower(name)
+			other, ok := seen[lower]
+			if ok && other != name {
+				if !(prior[lower][other] && prior[lower][name]) {
+					return fmt.Errorf("%q and %q differ only in letter case, which this disk ignores", other, name)
+				}
+			} else {
+				seen[lower] = name
+			}
 		}
 	}
 	return nil

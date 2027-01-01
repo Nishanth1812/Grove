@@ -49,18 +49,40 @@ func Rel(top, target string) (string, error) {
 	return "", outside
 }
 
+// Locator resolves paths within a project while caching directory listings
+// across calls, avoiding repeated os.ReadDir scans for many explicit paths.
+type Locator struct {
+	top   string
+	cache map[string]dirListing
+}
+
+type dirListing struct {
+	exact   map[string]bool
+	entries []os.DirEntry
+}
+
+// NewLocator returns a Locator for the project at top.
+func NewLocator(top string) *Locator {
+	return &Locator{top: top, cache: make(map[string]dirListing)}
+}
+
 // Locate finds target, an absolute path, in the project at top. It returns the
 // path relative to top with forward slashes ("" for top itself), spelled as it
 // is on disk, and the file's details, which are nil if nothing is there.
 // It refuses paths outside the project, inside repository folders, or reached
 // through a linked folder.
 func Locate(top, target string) (string, os.FileInfo, error) {
-	rel, err := Rel(top, target)
+	return NewLocator(top).Locate(target)
+}
+
+// Locate resolves target using this Locator's directory cache.
+func (l *Locator) Locate(target string) (string, os.FileInfo, error) {
+	rel, err := Rel(l.top, target)
 	if err != nil {
 		return "", nil, err
 	}
 	if rel == "." {
-		info, err := os.Stat(top) // the project folder itself may be a link
+		info, err := os.Stat(l.top) // the project folder itself may be a link
 		return "", info, err
 	}
 
@@ -71,7 +93,7 @@ func Locate(top, target string) (string, os.FileInfo, error) {
 		}
 	}
 
-	dir := top
+	dir := l.top
 	for i, part := range parts {
 		info, err := os.Lstat(filepath.Join(dir, part))
 		if errors.Is(err, os.ErrNotExist) {
@@ -80,7 +102,7 @@ func Locate(top, target string) (string, os.FileInfo, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		if parts[i], err = nameOnDisk(dir, part, info); err != nil {
+		if parts[i], err = l.nameOnDisk(dir, part, info); err != nil {
 			return "", nil, err
 		}
 		if err := object.ValidateEntryName(parts[i]); err != nil {
@@ -100,20 +122,25 @@ func Locate(top, target string) (string, os.FileInfo, error) {
 	return strings.Join(parts, "/"), nil, nil
 }
 
-// nameOnDisk returns how dir spells the entry that name opened, which can
-// differ in letter case on Windows and macOS.
-func nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range entries {
-		if e.Name() == name {
-			return name, nil
+func (l *Locator) nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
+	listing, ok := l.cache[dir]
+	if !ok {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return "", err
 		}
+		exact := make(map[string]bool, len(entries))
+		for _, e := range entries {
+			exact[e.Name()] = true
+		}
+		listing = dirListing{exact: exact, entries: entries}
+		l.cache[dir] = listing
+	}
+	if listing.exact[name] {
+		return name, nil
 	}
 	found := name
-	for _, e := range entries {
+	for _, e := range listing.entries {
 		if other, err := e.Info(); err == nil && os.SameFile(other, info) {
 			found = e.Name()
 			if strings.EqualFold(found, name) {
@@ -122,6 +149,12 @@ func nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
 		}
 	}
 	return found, nil
+}
+
+// nameOnDisk returns how dir spells the entry that name opened, which can
+// differ in letter case on Windows and macOS.
+func nameOnDisk(dir, name string, info os.FileInfo) (string, error) {
+	return NewLocator(dir).nameOnDisk(dir, name, info)
 }
 
 // File is one regular file found in the project.

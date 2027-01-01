@@ -264,3 +264,16 @@ func TestStatusOfAFileThatBecameALink(t *testing.T) {
 		t.Errorf("status:\n%s", got)
 	}
 }
+
+func TestStatusOfADirThatBecameALink(t *testing.T) {
+	e := initEnv(t)
+	e.WriteFile("sub/a", []byte("a"))
+	commitAll(e, "one")
+	if err := os.RemoveAll(filepath.Join(e.Dir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	linkFolder(t, t.TempDir(), filepath.Join(e.Dir, "sub"))
+	if got := e.MustRunGrove("status", "--short").Stdout; got != " T sub/a\n" {
+		t.Errorf("short status %q, want %q", got, " T sub/a\n")
+	}
+}

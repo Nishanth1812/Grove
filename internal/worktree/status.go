@@ -127,11 +127,22 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 	return st, nil
 }
 
-// becameSpecial reports whether a link or a special file now has the name of a
-// listed file.
+// becameSpecial reports whether a link or a special file now stands at path or
+// at any parent folder along the way to a listed file.
 func becameSpecial(top, path string) bool {
-	_, info, err := Locate(top, filepath.Join(top, filepath.FromSlash(path)))
-	return err == nil && info != nil && !info.Mode().IsRegular() && !info.IsDir()
+	for i := range len(path) + 1 {
+		if i < len(path) && path[i] != '/' {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(top, filepath.FromSlash(path[:i])))
+		if err != nil || info.Mode().IsRegular() {
+			return false
+		}
+		if !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // inPathOrder returns entries sorted by path, which they mostly are already.
@@ -169,14 +180,18 @@ func untrackedName(top, rel string, listed Listed) string {
 
 // compareDetails settles what it can without reading the file: that it is no
 // longer what was staged, or that only its content can tell. It has to be read
-// when its size or time differs from the list's, or the list has no time it can
-// trust (index.Read sets that to 0).
+// when its time differs from the list's or the list has no time it can trust
+// (index.Read sets that to 0). When the list has a trusted size that already
+// differs from disk, the file is definitely modified without reading it.
 func compareDetails(f File, e index.Entry) (differs, unsure bool) {
 	// Windows cannot tell whether a file is executable.
 	if runtime.GOOS != "windows" && FileMode(f.Info.Mode()) != e.Mode {
 		return true, false
 	}
-	return false, e.MTime == 0 || f.Info.ModTime().UnixNano() != e.MTime || f.Info.Size() != e.Size
+	if e.MTime != 0 && f.Info.Size() != e.Size {
+		return true, false
+	}
+	return false, e.MTime == 0 || f.Info.ModTime().UnixNano() != e.MTime
 }
 
 // contentDiffers streams the file to see whether it still holds what was staged.

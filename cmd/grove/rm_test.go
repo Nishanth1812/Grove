@@ -90,3 +90,18 @@ func TestRmCachedThenCommit(t *testing.T) {
 		t.Fatalf("listed %q", got)
 	}
 }
+
+func TestRmCachedAfterCaseOnlyRename(t *testing.T) {
+	skipUnlessCaseIgnored(t)
+	env := testutil.New(t)
+	env.MustRunGrove("init")
+	env.WriteFile("a", []byte("one\n"))
+	env.MustRunGrove("add", "a")
+	if err := os.Rename(filepath.Join(env.Dir, "a"), filepath.Join(env.Dir, "A")); err != nil {
+		t.Fatal(err)
+	}
+	env.MustRunGrove("rm", "--cached", "A")
+	if got := staged(env); got != "" {
+		t.Fatalf("expected empty staging list, got %q", got)
+	}
+}

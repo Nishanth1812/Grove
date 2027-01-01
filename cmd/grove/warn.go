@@ -18,17 +18,22 @@ func risk(path string, data []byte) string {
 	return s.reason()
 }
 
-// riskScanner checks file content for secrets or large sizes while streaming
-// chunks in bounded memory.
+// riskScanner checks file content for secrets, large sizes, or conflict
+// markers while streaming chunks in bounded memory.
 type riskScanner struct {
-	path     string
-	size     int64
-	foundKey bool
-	tail     []byte
+	path        string
+	size        int64
+	foundKey    bool
+	tail        []byte
+	linePrefix  []byte // up to 9 bytes of the current line for marker checks
+	atLineStart bool
+	hasOurs     bool
+	hasSep      bool
+	hasTheirs   bool
 }
 
 func newRiskScanner(path string) *riskScanner {
-	return &riskScanner{path: path}
+	return &riskScanner{path: path, atLineStart: true}
 }
 
 func (s *riskScanner) Write(p []byte) (int, error) {
@@ -52,7 +57,44 @@ func (s *riskScanner) Write(p []byte) (int, error) {
 			}
 		}
 	}
+	if !(s.hasOurs && s.hasSep && s.hasTheirs) {
+		s.scanMarkers(p)
+	}
 	return len(p), nil
+}
+
+func (s *riskScanner) scanMarkers(p []byte) {
+	for _, b := range p {
+		if b == '\n' {
+			s.checkLine()
+			s.linePrefix = s.linePrefix[:0]
+			s.atLineStart = true
+			continue
+		}
+		if s.atLineStart && len(s.linePrefix) < 9 {
+			s.linePrefix = append(s.linePrefix, b)
+		}
+	}
+}
+
+func (s *riskScanner) checkLine() {
+	line := string(s.linePrefix)
+	line = strings.TrimSuffix(line, "\r")
+	switch {
+	case strings.HasPrefix(line, "<<<<<<< "):
+		s.hasOurs = true
+	case line == "=======":
+		s.hasSep = true
+	case strings.HasPrefix(line, ">>>>>>> "):
+		s.hasTheirs = true
+	}
+}
+
+func (s *riskScanner) hasConflictMarkers() bool {
+	if len(s.linePrefix) > 0 {
+		s.checkLine()
+	}
+	return s.hasOurs && s.hasSep && s.hasTheirs
 }
 
 func (s *riskScanner) reason() string {
