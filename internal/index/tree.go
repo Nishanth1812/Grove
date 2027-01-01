@@ -193,3 +193,137 @@ func buildTree(entries []Entry, prefix string, store func(prefix string, data []
 	}
 	return store(prefix, data)
 }
+
+// TreeDiff describes one file that differs between two trees.
+type TreeDiff struct {
+	Path   string
+	HasOld bool
+	Old    Entry
+	HasNew bool
+	New    Entry
+}
+
+// DiffTrees compares two trees recursively, skipping identical subtrees without
+// reading them, and returns the differing files in path order.
+func DiffTrees(objectsDir, fromTree, toTree string) ([]TreeDiff, error) {
+	if fromTree == toTree {
+		return nil, nil
+	}
+	var diffs []TreeDiff
+	if err := diffTrees(objectsDir, fromTree, toTree, "", &diffs); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(diffs, func(a, b TreeDiff) int { return strings.Compare(a.Path, b.Path) })
+	return diffs, nil
+}
+
+func diffTrees(objectsDir, fromTree, toTree, prefix string, out *[]TreeDiff) error {
+	if fromTree == toTree {
+		return nil
+	}
+	var a, b []object.TreeEntry
+	var err error
+	if fromTree != "" {
+		if a, err = readChildren(objectsDir, fromTree); err != nil {
+			return err
+		}
+	}
+	if toTree != "" {
+		if b, err = readChildren(objectsDir, toTree); err != nil {
+			return err
+		}
+	}
+	// Sort both by plain name so matching entries pair up even when one side is
+	// a file and the other is a directory (Git tree sort appends "/" to dirs).
+	byName := func(x, y object.TreeEntry) int { return strings.Compare(x.Name, y.Name) }
+	slices.SortFunc(a, byName)
+	slices.SortFunc(b, byName)
+
+	expandSide := func(treeID, subPrefix string, isNew bool) error {
+		children, err := readChildren(objectsDir, treeID)
+		if err != nil {
+			return err
+		}
+		entries, err := readTree(objectsDir, children, subPrefix)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if isNew {
+				*out = append(*out, TreeDiff{Path: e.Path, HasNew: true, New: e})
+			} else {
+				*out = append(*out, TreeDiff{Path: e.Path, HasOld: true, Old: e})
+			}
+		}
+		return nil
+	}
+
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		var cmp int
+		switch {
+		case i >= len(a):
+			cmp = 1
+		case j >= len(b):
+			cmp = -1
+		default:
+			cmp = strings.Compare(a[i].Name, b[j].Name)
+		}
+		switch {
+		case cmp < 0:
+			c := a[i]
+			i++
+			p := prefix + c.Name
+			if c.Mode == object.ModeDir {
+				if err := expandSide(c.ID, p+"/", false); err != nil {
+					return err
+				}
+			} else {
+				*out = append(*out, TreeDiff{Path: p, HasOld: true, Old: Entry{Mode: c.Mode, ID: c.ID, Path: p}})
+			}
+		case cmp > 0:
+			c := b[j]
+			j++
+			p := prefix + c.Name
+			if c.Mode == object.ModeDir {
+				if err := expandSide(c.ID, p+"/", true); err != nil {
+					return err
+				}
+			} else {
+				*out = append(*out, TreeDiff{Path: p, HasNew: true, New: Entry{Mode: c.Mode, ID: c.ID, Path: p}})
+			}
+		default:
+			ca, cb := a[i], b[j]
+			i, j = i+1, j+1
+			if ca.Mode == cb.Mode && ca.ID == cb.ID {
+				continue // identical file or identical subtree: skip!
+			}
+			p := prefix + ca.Name
+			switch {
+			case ca.Mode == object.ModeDir && cb.Mode == object.ModeDir:
+				if err := diffTrees(objectsDir, ca.ID, cb.ID, p+"/", out); err != nil {
+					return err
+				}
+			case ca.Mode == object.ModeDir:
+				if err := expandSide(ca.ID, p+"/", false); err != nil {
+					return err
+				}
+				*out = append(*out, TreeDiff{Path: p, HasNew: true, New: Entry{Mode: cb.Mode, ID: cb.ID, Path: p}})
+			case cb.Mode == object.ModeDir:
+				*out = append(*out, TreeDiff{Path: p, HasOld: true, Old: Entry{Mode: ca.Mode, ID: ca.ID, Path: p}})
+				if err := expandSide(cb.ID, p+"/", true); err != nil {
+					return err
+				}
+			default:
+				*out = append(*out, TreeDiff{
+					Path:   p,
+					HasOld: true,
+					Old:    Entry{Mode: ca.Mode, ID: ca.ID, Path: p},
+					HasNew: true,
+					New:    Entry{Mode: cb.Mode, ID: cb.ID, Path: p},
+				})
+			}
+		}
+	}
+	return nil
+}

@@ -41,8 +41,11 @@ func printTree(objectsDir, treeID, prefix string, recursive bool, out io.Writer)
 	if obj.Type != object.TypeTree {
 		return fmt.Errorf("object %s is a %s, not a tree", obj.ID, obj.Type)
 	}
+	return printTreeData(objectsDir, obj.Data, prefix, recursive, out)
+}
 
-	entries, err := object.DecodeTree(obj.Data)
+func printTreeData(objectsDir string, data []byte, prefix string, recursive bool, out io.Writer) error {
+	entries, err := object.DecodeTree(data)
 	if err != nil {
 		return err
 	}

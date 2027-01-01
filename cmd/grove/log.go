@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"container/heap"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 
 	"github.com/Nishanth1812/grove/internal/object"
@@ -14,6 +16,31 @@ import (
 )
 
 const logDateLayout = "Mon Jan 2 15:04:05 2006 -0700"
+
+type queuedCommit struct {
+	id     string
+	commit object.Commit
+	seq    int
+}
+
+type logHeap []queuedCommit
+
+func (h logHeap) Len() int { return len(h) }
+func (h logHeap) Less(i, j int) bool {
+	if !h[i].commit.Committer.When.Equal(h[j].commit.Committer.When) {
+		return h[i].commit.Committer.When.After(h[j].commit.Committer.When)
+	}
+	return h[i].seq < h[j].seq
+}
+func (h logHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *logHeap) Push(x any)   { *h = append(*h, x.(queuedCommit)) }
+func (h *logHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[:n-1]
+	return x
+}
 
 func runLog(c *cli, args []string) error {
 	asJSON := len(args) > 0 && args[0] == "--json"
@@ -47,14 +74,11 @@ func runLog(c *cli, args []string) error {
 	}
 	// Newest first across all parents, as Git does: print the newest commit
 	// waiting, then queue its parents.
-	type queued struct {
-		id     string
-		commit object.Commit
-	}
-	queue := []queued{{current, commit}}
+	seq := 0
+	queue := logHeap{{id: current, commit: commit, seq: seq}}
+	heap.Init(&queue)
 	seen := map[string]bool{current: true}
 	first := true
-	var reports []commitReport // gathered for --json, which is one list
 	// A write for each line is most of the time of a long log. The newest commit
 	// is shown at once, and the rest before this returns, so before any error.
 	out := bufio.NewWriter(c.stdout)
@@ -66,18 +90,30 @@ func runLog(c *cli, args []string) error {
 	}
 	defer func() { _ = out.Flush() }()
 
+	var jsonBuf bytes.Buffer
+	var jsonEnc *json.Encoder
+	if asJSON {
+		jsonEnc = json.NewEncoder(&jsonBuf)
+		jsonEnc.SetEscapeHTML(false)
+		recordWriteErr(out.WriteByte('['))
+	}
+
 	for len(queue) > 0 {
-		next := 0
-		for i := 1; i < len(queue); i++ {
-			if queue[i].commit.Committer.When.After(queue[next].commit.Committer.When) {
-				next = i
-			}
-		}
-		current, commit := queue[next].id, queue[next].commit
-		queue = slices.Delete(queue, next, next+1)
+		item := heap.Pop(&queue).(queuedCommit)
+		current, commit := item.id, item.commit
 
 		if asJSON {
-			reports = append(reports, newCommitReport(current, commit))
+			if !first {
+				recordWriteErr(out.WriteByte(','))
+			}
+			first = false
+			jsonBuf.Reset()
+			if err := jsonEnc.Encode(newCommitReport(current, commit)); err != nil {
+				return err
+			}
+			// Trim the trailing newline Encode appends to each element.
+			_, err := out.Write(bytes.TrimSuffix(jsonBuf.Bytes(), []byte("\n")))
+			recordWriteErr(err)
 		} else {
 			if !first {
 				_, err := fmt.Fprintln(out)
@@ -99,12 +135,14 @@ func runLog(c *cli, args []string) error {
 			if err != nil {
 				return err
 			}
-			queue = append(queue, queued{p, parent})
+			seq++
+			heap.Push(&queue, queuedCommit{id: p, commit: parent, seq: seq})
 		}
 	}
 
 	if asJSON {
-		return ignoreBrokenPipe(writeJSON(c.stdout, reports))
+		_, err := out.WriteString("]\n")
+		recordWriteErr(err)
 	}
 	recordWriteErr(out.Flush())
 	return writeErr

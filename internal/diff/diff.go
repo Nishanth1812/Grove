@@ -306,7 +306,6 @@ const context = 3
 // changes under a line saying where it is in both files. It writes nothing for
 // files that are the same.
 func Hunks(w io.Writer, lines []Line) error {
-	var out bytes.Buffer
 	old, new := 0, 0 // lines of each file before lines[done]
 	done := 0
 	for start := 0; start < len(lines); start++ {
@@ -333,19 +332,28 @@ func Hunks(w io.Writer, lines []Line) error {
 				added++
 			}
 		}
-		fmt.Fprintf(&out, "@@ -%s +%s @@\n", span(old, removed), span(new, added))
+		if _, err := fmt.Fprintf(w, "@@ -%s +%s @@\n", span(old, removed), span(new, added)); err != nil {
+			return err
+		}
+		var op [1]byte
 		for _, l := range lines[from:to] {
-			out.WriteByte(l.Op)
-			out.WriteString(l.Text)
+			op[0] = l.Op
+			if _, err := w.Write(op[:]); err != nil {
+				return err
+			}
+			if _, err := io.WriteString(w, l.Text); err != nil {
+				return err
+			}
 			if !strings.HasSuffix(l.Text, "\n") {
-				out.WriteString("\n\\ No newline at end of file\n")
+				if _, err := io.WriteString(w, "\n\\ No newline at end of file\n"); err != nil {
+					return err
+				}
 			}
 		}
 		old, new, done = old+removed, new+added, to
 		start = to - 1
 	}
-	_, err := w.Write(out.Bytes())
-	return err
+	return nil
 }
 
 // span names count lines that follow the first before lines, as "start,count".
@@ -372,8 +380,9 @@ func File(w io.Writer, aName, bName string, old, new Side) error {
 	if old.Mode == new.Mode && old.ID == new.ID {
 		return nil
 	}
-	var out bytes.Buffer
-	fmt.Fprintf(&out, "diff --git %s %s\n", aName, bName)
+	if _, err := fmt.Fprintf(w, "diff --git %s %s\n", aName, bName); err != nil {
+		return err
+	}
 	// An ID is shortened to 7 digits, and all zeros stands for no file.
 	short := func(s Side) string {
 		if s.Mode == "" {
@@ -384,16 +393,24 @@ func File(w io.Writer, aName, bName string, old, new Side) error {
 	mode := ""
 	switch {
 	case old.Mode == "":
-		fmt.Fprintf(&out, "new file mode %s\n", new.Mode)
+		if _, err := fmt.Fprintf(w, "new file mode %s\n", new.Mode); err != nil {
+			return err
+		}
 	case new.Mode == "":
-		fmt.Fprintf(&out, "deleted file mode %s\n", old.Mode)
+		if _, err := fmt.Fprintf(w, "deleted file mode %s\n", old.Mode); err != nil {
+			return err
+		}
 	case old.Mode != new.Mode:
-		fmt.Fprintf(&out, "old mode %s\nnew mode %s\n", old.Mode, new.Mode)
+		if _, err := fmt.Fprintf(w, "old mode %s\nnew mode %s\n", old.Mode, new.Mode); err != nil {
+			return err
+		}
 	default:
 		mode = " " + old.Mode
 	}
 	if old.ID != new.ID {
-		fmt.Fprintf(&out, "index %s..%s%s\n", short(old), short(new), mode)
+		if _, err := fmt.Fprintf(w, "index %s..%s%s\n", short(old), short(new), mode); err != nil {
+			return err
+		}
 	}
 	if old.Mode == "" {
 		aName = "/dev/null"
@@ -401,11 +418,12 @@ func File(w io.Writer, aName, bName string, old, new Side) error {
 	if new.Mode == "" {
 		bName = "/dev/null"
 	}
-	var err error
 	switch {
 	case bytes.Equal(old.Data, new.Data):
+		return nil
 	case binary(old.Data) || binary(new.Data):
-		fmt.Fprintf(&out, "Binary files %s and %s differ\n", aName, bName)
+		_, err := fmt.Fprintf(w, "Binary files %s and %s differ\n", aName, bName)
+		return err
 	default:
 		// Git ends a name that has a space with a tab, to show where it stops.
 		end := func(name string) string {
@@ -414,14 +432,11 @@ func File(w io.Writer, aName, bName string, old, new Side) error {
 			}
 			return name
 		}
-		fmt.Fprintf(&out, "--- %s\n+++ %s\n", end(aName), end(bName))
-		err = Hunks(&out, Lines(old.Data, new.Data))
+		if _, err := fmt.Fprintf(w, "--- %s\n+++ %s\n", end(aName), end(bName)); err != nil {
+			return err
+		}
+		return Hunks(w, Lines(old.Data, new.Data))
 	}
-	if err != nil {
-		return err
-	}
-	_, err = w.Write(out.Bytes())
-	return err
 }
 
 // binary says, as Git does, that a file with a zero byte near its start is not

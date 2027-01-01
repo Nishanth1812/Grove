@@ -383,3 +383,48 @@ func TestV2DetectsLineBoundaryTruncationAndPreservesExistingV1(t *testing.T) {
 		t.Fatalf("v1 roundtrip: got=%+v err=%v", got, err)
 	}
 }
+
+func TestDiffTreesSkipsIdenticalSubtrees(t *testing.T) {
+	objects := t.TempDir()
+	b1, err := object.Write(objects, object.TypeBlob, []byte("one\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := object.Write(objects, object.TypeBlob, []byte("two\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := object.Write(objects, object.TypeBlob, []byte("same\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subTree, err := index.WriteTree(objects, []index.Entry{{Mode: object.ModeFile, ID: kept, Path: "deep.txt"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := index.WriteTree(objects, []index.Entry{
+		{Mode: object.ModeFile, ID: b1, Path: "a.txt"},
+		{Mode: object.ModeFile, ID: kept, Path: "unchanged/deep.txt"},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := index.WriteTree(objects, []index.Entry{
+		{Mode: object.ModeFile, ID: b2, Path: "a.txt"},
+		{Mode: object.ModeFile, ID: kept, Path: "unchanged/deep.txt"},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remove the identical subtree object from disk; DiffTrees must skip it.
+	if err := os.Remove(filepath.Join(objects, subTree[:2], subTree[2:])); err != nil {
+		t.Fatal(err)
+	}
+	diffs, err := index.DiffTrees(objects, t1, t2)
+	if err != nil {
+		t.Fatalf("DiffTrees failed: %v", err)
+	}
+	if len(diffs) != 1 || diffs[0].Path != "a.txt" || !diffs[0].HasOld || !diffs[0].HasNew || diffs[0].Old.ID != b1 || diffs[0].New.ID != b2 {
+		t.Fatalf("unexpected diffs: %+v", diffs)
+	}
+}

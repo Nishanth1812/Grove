@@ -259,7 +259,15 @@ func (s pathSet) holds(dir, name string) bool {
 // does not ignore. It skips .grove and .git, and skips links and special files
 // with a warning.
 func Files(top, dir string, ig Ignore, listed Listed, warn io.Writer) ([]File, error) {
-	return walk(top, dir, readFolder(top, dir), ig, listed, warn, ig.Ignored(dir, true))
+	return walk(top, dir, readFolder(top, dir), ig, listed, warn, ig.Ignored(dir, true), false)
+}
+
+// filesForStatus behaves like Files, except that a completely untracked folder
+// (one containing no listed files) is reported as a single "dir/" entry as soon
+// as one non-ignored regular file is found inside it, avoiding scanning huge
+// untracked trees like node_modules.
+func filesForStatus(top, dir string, ig Ignore, listed Listed, warn io.Writer) ([]File, error) {
+	return walk(top, dir, readFolder(top, dir), ig, listed, warn, ig.Ignored(dir, true), true)
 }
 
 // folder is what listing one folder gave.
@@ -279,7 +287,7 @@ func isRepository(name string) bool {
 	return strings.EqualFold(name, ".grove") || strings.EqualFold(name, ".git")
 }
 
-func walk(top, dir string, here folder, ig Ignore, listed Listed, warn io.Writer, inIgnored bool) ([]File, error) {
+func walk(top, dir string, here folder, ig Ignore, listed Listed, warn io.Writer, inIgnored, stopUntracked bool) ([]File, error) {
 	if here.err != nil {
 		if dir != "" && errors.Is(here.err, fs.ErrPermission) {
 			info := func() (os.FileInfo, error) { return os.Lstat(filepath.Join(top, filepath.FromSlash(dir))) }
@@ -334,15 +342,26 @@ func walk(top, dir string, here folder, ig Ignore, listed Listed, warn io.Writer
 		ignored := inIgnored || ig.match(name, de.IsDir())
 
 		if de.IsDir() {
+			hasListed := listed.dirs.find(top, rel, de.Info) != ""
 			// An ignored folder is only worth reading for the listed files in it.
-			if ignored && listed.dirs.find(top, rel, de.Info) == "" {
+			if ignored && !hasListed {
 				continue
 			}
 			if sub == nil {
 				listing := readFolder(top, rel)
 				sub = &listing
 			}
-			inside, err := walk(top, rel, *sub, ig, listed, warn, ignored)
+			if stopUntracked && !hasListed {
+				found, err := hasUntrackedFile(top, rel, *sub, ig, warn)
+				if err != nil {
+					return nil, err
+				}
+				if found {
+					files = append(files, File{Path: rel + "/"})
+				}
+				continue
+			}
+			inside, err := walk(top, rel, *sub, ig, listed, warn, ignored, stopUntracked)
 			if err != nil {
 				return nil, err
 			}
@@ -374,4 +393,46 @@ func walk(top, dir string, here folder, ig Ignore, listed Listed, warn io.Writer
 		}
 	}
 	return files, nil
+}
+
+// hasUntrackedFile reports whether an untracked folder contains at least one
+// non-ignored regular file, stopping as soon as one is found.
+func hasUntrackedFile(top, dir string, here folder, ig Ignore, warn io.Writer) (bool, error) {
+	if here.err != nil {
+		if errors.Is(here.err, fs.ErrPermission) {
+			fmt.Fprintf(warn, "warning: skipping unreadable folder %s: %v\n", dir, here.err)
+			return false, nil
+		}
+		return false, here.err
+	}
+	var subdirs []string
+	for _, de := range here.entries {
+		name := de.Name()
+		if isRepository(name) {
+			continue
+		}
+		if de.IsDir() && strings.HasPrefix(name, ".grove-init-") {
+			continue
+		}
+		if object.ValidateEntryName(name) != nil {
+			continue
+		}
+		if ig.match(name, de.IsDir()) {
+			continue
+		}
+		if de.IsDir() {
+			subdirs = append(subdirs, dir+"/"+name)
+			continue
+		}
+		if de.Type().IsRegular() {
+			return true, nil
+		}
+	}
+	for _, sub := range subdirs {
+		found, err := hasUntrackedFile(top, sub, readFolder(top, sub), ig, warn)
+		if err != nil || found {
+			return found, err
+		}
+	}
+	return false, nil
 }

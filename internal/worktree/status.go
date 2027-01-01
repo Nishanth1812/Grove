@@ -36,7 +36,7 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 		paths[i] = e.Path // in list order, so that the result never varies
 	}
 	listed := NewListed(paths)
-	files, err := Files(top, "", ig, listed, warn)
+	files, err := filesForStatus(top, "", ig, listed, warn)
 	if err != nil {
 		return Status{}, err
 	}
@@ -47,6 +47,8 @@ func Compare(top string, committed, staged []index.Entry, ig Ignore, warn io.Wri
 	for _, f := range files {
 		if f.Listed != "" {
 			onDisk[f.Listed] = f
+		} else if strings.HasSuffix(f.Path, "/") {
+			untracked[f.Path] = true
 		} else {
 			untracked[untrackedName(top, f.Path, listed)] = true
 		}
