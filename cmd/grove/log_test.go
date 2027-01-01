@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -63,5 +64,38 @@ func TestLogWritesInTime(t *testing.T) {
 	app = &cli{cwd: dir, stdin: strings.NewReader(""), stdout: closedPipe{}, stderr: &stderr}
 	if code := app.run([]string{"log"}); code != 1 || !strings.Contains(strings.Join(stderr, ""), strings.Repeat("1", 40)) {
 		t.Errorf("exit %d, %q: want only the missing commit reported", code, stderr)
+	}
+}
+
+func TestLogExitsZeroOnClosedRealPipe(t *testing.T) {
+	dir := t.TempDir()
+	r, err := repo.Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := ""
+	for i := range 20 {
+		var pLine string
+		if parent != "" {
+			pLine = "parent " + parent + "\n"
+		}
+		data := fmt.Sprintf("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n%sauthor T <t@e> %d +0000\ncommitter T <t@e> %[2]d +0000\n\ncommit %d\n", pLine, i+1, i)
+		if parent, err = object.Write(r.Path("objects"), object.TypeCommit, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := refs.UpdateHead(r, refs.Head{Branch: "main"}, parent); err != nil {
+		t.Fatal(err)
+	}
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pr.Close()
+	defer pw.Close()
+	var stderr writes
+	app := &cli{cwd: dir, stdin: strings.NewReader(""), stdout: pw, stderr: &stderr}
+	if code := app.run([]string{"log"}); code != 0 || len(stderr) != 0 {
+		t.Fatalf("closed real pipe: exit=%d stderr=%q", code, stderr)
 	}
 }

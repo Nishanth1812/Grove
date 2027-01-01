@@ -100,7 +100,8 @@ func HashReader(objType Type, size int64, r io.Reader) (string, error) {
 }
 
 // HashFile computes the blob SHA-1 hex ID and byte size of the file at path by
-// streaming it in bounded memory.
+// streaming it in bounded memory. Non-regular files (such as pipes or FIFOs)
+// are buffered because their size is not known upfront.
 func HashFile(path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -110,6 +111,14 @@ func HashFile(path string) (string, int64, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return "", 0, err
+	}
+	if !info.Mode().IsRegular() {
+		data, err := io.ReadAll(f)
+		if err != nil {
+			return "", 0, err
+		}
+		id, err := Hash(TypeBlob, data)
+		return id, int64(len(data)), err
 	}
 	id, err := HashReader(TypeBlob, info.Size(), f)
 	if err != nil {
@@ -259,6 +268,7 @@ func existingValid(objectsDir, id string, objType Type, size int64) (bool, error
 func placeObject(objectsDir, id string, objType Type, size int64, tmpPath, dst string) error {
 	if err := os.Rename(tmpPath, dst); err != nil {
 		if valid, vErr := existingValid(objectsDir, id, objType, size); vErr == nil && valid {
+			_ = os.Remove(tmpPath)
 			return nil
 		}
 		// Windows refuses to replace a read-only file, such as a damaged object.
@@ -353,7 +363,8 @@ func WriteFile(objectsDir, path string) (string, int64, error) {
 
 // WriteBlob streams a file from disk into the object store as a blob in bounded
 // memory. If tee is non-nil, every read chunk of file content is also written
-// to tee in the same pass.
+// to tee in the same pass. Regular files are hashed first so already-stored
+// blobs avoid creating, compressing, and fsyncing a temporary file.
 func WriteBlob(objectsDir, path string, tee io.Writer) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -364,12 +375,60 @@ func WriteBlob(objectsDir, path string, tee io.Writer) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	size := info.Size()
-
-	if err := os.MkdirAll(objectsDir, 0o755); err != nil {
-		return "", 0, fmt.Errorf("create objects dir %s: %w", objectsDir, err)
+	if !info.Mode().IsRegular() {
+		data, err := io.ReadAll(f)
+		if err != nil {
+			return "", 0, err
+		}
+		if tee != nil {
+			if _, err := tee.Write(data); err != nil {
+				return "", 0, err
+			}
+		}
+		id, err := Write(objectsDir, TypeBlob, data)
+		return id, int64(len(data)), err
 	}
-	tmp, err := os.CreateTemp(objectsDir, ".tmp-*")
+
+	size := info.Size()
+	hdr := formatHeader(TypeBlob, size)
+	h := sha1.New()
+	h.Write(hdr)
+	var hashDst io.Writer = h
+	if tee != nil {
+		hashDst = io.MultiWriter(h, tee)
+	}
+	bp := copyBufs.Get().(*[]byte)
+	n, err := io.CopyBuffer(hashDst, io.LimitReader(f, size+1), *bp)
+	copyBufs.Put(bp)
+	if err != nil {
+		return "", 0, err
+	}
+	if n != size {
+		return "", 0, fmt.Errorf("file %s changed while reading", path)
+	}
+
+	id := hex.EncodeToString(h.Sum(nil))
+	subDir := filepath.Join(objectsDir, id[:2])
+	dstPath := filepath.Join(subDir, id[2:])
+	unlock := lockObjectID(id)
+	defer unlock()
+	if err := realDir(subDir); err != nil {
+		return "", 0, fmt.Errorf("store object %s: %w", id, err)
+	}
+	if valid, err := existingValid(objectsDir, id, TypeBlob, size); err != nil {
+		return "", 0, err
+	} else if valid {
+		return id, size, nil
+	}
+
+	// Object is missing or corrupt: rewind and compress into subDir.
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", 0, err
+	}
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		return "", 0, fmt.Errorf("create object dir %s: %w", subDir, err)
+	}
+	tmp, err := os.CreateTemp(subDir, ".tmp-*")
 	if err != nil {
 		return "", 0, fmt.Errorf("create temp object file: %w", err)
 	}
@@ -384,30 +443,22 @@ func WriteBlob(objectsDir, path string, tee io.Writer) (string, int64, error) {
 	defer compressors.Put(zw)
 	zw.Reset(tmp)
 
-	hdr := formatHeader(TypeBlob, size)
-	h := sha1.New()
-	h.Write(hdr)
+	h2 := sha1.New()
+	h2.Write(hdr)
 	if _, err := zw.Write(hdr); err != nil {
 		_ = zw.Close()
 		_ = tmp.Close()
 		return "", 0, fmt.Errorf("compress header: %w", err)
 	}
-
-	var dst io.Writer
-	if tee != nil {
-		dst = io.MultiWriter(h, zw, tee)
-	} else {
-		dst = io.MultiWriter(h, zw)
-	}
-	bp := copyBufs.Get().(*[]byte)
-	n, err := io.CopyBuffer(dst, io.LimitReader(f, size+1), *bp)
+	bp = copyBufs.Get().(*[]byte)
+	n2, err := io.CopyBuffer(io.MultiWriter(h2, zw), io.LimitReader(f, size+1), *bp)
 	copyBufs.Put(bp)
 	if err != nil {
 		_ = zw.Close()
 		_ = tmp.Close()
 		return "", 0, err
 	}
-	if n != size {
+	if n2 != size || hex.EncodeToString(h2.Sum(nil)) != id {
 		_ = zw.Close()
 		_ = tmp.Close()
 		return "", 0, fmt.Errorf("file %s changed while reading", path)
@@ -424,22 +475,6 @@ func WriteBlob(objectsDir, path string, tee io.Writer) (string, int64, error) {
 		return "", 0, fmt.Errorf("close temp object: %w", err)
 	}
 
-	id := hex.EncodeToString(h.Sum(nil))
-	subDir := filepath.Join(objectsDir, id[:2])
-	dstPath := filepath.Join(subDir, id[2:])
-	unlock := lockObjectID(id)
-	defer unlock()
-	if err := realDir(subDir); err != nil {
-		return "", 0, fmt.Errorf("store object %s: %w", id, err)
-	}
-	if valid, err := existingValid(objectsDir, id, TypeBlob, size); err != nil {
-		return "", 0, err
-	} else if valid {
-		return id, size, nil
-	}
-	if err := os.MkdirAll(subDir, 0o755); err != nil {
-		return "", 0, fmt.Errorf("create object dir %s: %w", subDir, err)
-	}
 	if err := placeObject(objectsDir, id, TypeBlob, size, tmpPath, dstPath); err != nil {
 		return "", 0, err
 	}
@@ -611,7 +646,7 @@ func Read(objectsDir, id string) (Object, error) {
 	defer s.close()
 
 	capHint := min(s.size, 1<<20)
-	buf := bytes.NewBuffer(make([]byte, 0, capHint))
+	buf := bytes.NewBuffer(make([]byte, 0, capHint+bytes.MinRead))
 	bp := copyBufs.Get().(*[]byte)
 	_, err = io.CopyBuffer(buf, s.body, *bp)
 	copyBufs.Put(bp)

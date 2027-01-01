@@ -428,3 +428,37 @@ func TestDiffTreesSkipsIdenticalSubtrees(t *testing.T) {
 		t.Fatalf("unexpected diffs: %+v", diffs)
 	}
 }
+
+func TestDiffTreesHandlesFileVsFolderSwap(t *testing.T) {
+	objects := t.TempDir()
+	b1, err := object.Write(objects, object.TypeBlob, []byte("file\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := object.Write(objects, object.TypeBlob, []byte("nested\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tFile, err := index.WriteTree(objects, []index.Entry{{Mode: object.ModeFile, ID: b1, Path: "x"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tDir, err := index.WriteTree(objects, []index.Entry{{Mode: object.ModeFile, ID: b2, Path: "x/y"}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	diffs, err := index.DiffTrees(objects, tFile, tDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diffs) != 2 || diffs[0].Path != "x" || !diffs[0].HasOld || diffs[0].HasNew || diffs[1].Path != "x/y" || diffs[1].HasOld || !diffs[1].HasNew {
+		t.Fatalf("file->dir diffs = %+v", diffs)
+	}
+	back, err := index.DiffTrees(objects, tDir, tFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(back) != 2 || back[0].Path != "x" || back[0].HasOld || !back[0].HasNew || back[1].Path != "x/y" || !back[1].HasOld || back[1].HasNew {
+		t.Fatalf("dir->file diffs = %+v", back)
+	}
+}

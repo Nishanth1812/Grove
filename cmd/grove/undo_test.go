@@ -608,3 +608,13 @@ func TestRedoRefusesCorruptTargetCommit(t *testing.T) {
 	}
 	e.MustRunGrove("status")
 }
+
+func TestUndoRefusesDuringInterruptedMergeAbort(t *testing.T) {
+	t.Parallel()
+	e := repoWithTwo(t)
+	e.WriteFile(".grove/CHECKOUT", []byte("abort\n"))
+	res := e.RunGrove("undo")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "grove merge --abort") {
+		t.Fatalf("expected abort guidance, got exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+}

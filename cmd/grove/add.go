@@ -104,9 +104,6 @@ func runAdd(c *cli, args []string) error {
 			}
 			for _, f := range found {
 				files = append(files, f.Path)
-				if f.Info != nil {
-					knownInfo[f.Path] = f.Info
-				}
 			}
 		case info.Mode().IsRegular():
 			files = append(files, rel)
@@ -118,7 +115,10 @@ func runAdd(c *cli, args []string) error {
 		targets = append(targets, target{rel, info != nil, info != nil && info.IsDir()})
 	}
 	slices.Sort(files)
-	conflicts, _ := refs.ReadConflicts(r)
+	conflicts, err := refs.ReadConflicts(r)
+	if err != nil {
+		return err
+	}
 	conflictPaths := make(map[string]bool, len(conflicts))
 	for _, k := range conflicts {
 		if foldCase {
@@ -151,19 +151,27 @@ func runAdd(c *cli, args []string) error {
 }
 
 // matchListedFolded finds the unique listed spelling matching a deleted file or
-// folder path on a case-folding disk.
+// folder path on a case-folding disk, splitting by path component so Unicode
+// case-folding length differences never slice mid-character.
 func matchListedFolded(entries []index.Entry, rel string) (string, bool) {
-	lowerRel := strings.ToLower(rel)
+	relParts := strings.Split(rel, "/")
 	var match string
 	for _, e := range entries {
-		lowerPath := strings.ToLower(e.Path)
-		if !under(lowerPath, lowerRel) {
+		eParts := strings.Split(e.Path, "/")
+		if len(eParts) < len(relParts) {
 			continue
 		}
-		candidate := e.Path
-		if len(candidate) > len(rel) {
-			candidate = candidate[:len(rel)]
+		ok := true
+		for i, rp := range relParts {
+			if !strings.EqualFold(eParts[i], rp) {
+				ok = false
+				break
+			}
 		}
+		if !ok {
+			continue
+		}
+		candidate := strings.Join(eParts[:len(relParts)], "/")
 		if match == "" {
 			match = candidate
 		} else if match != candidate {
@@ -346,7 +354,7 @@ func stageFiles(r *repo.Repo, entries []index.Entry, targets []target, files []s
 				return nil
 			}
 		}
-		scanner := newRiskScanner(f)
+		scanner := newRiskScanner(f, inConflict)
 		id, size, err := object.WriteBlob(r.Path("objects"), full(f), scanner)
 		if err != nil {
 			return fmt.Errorf("store %s: %w", f, err)

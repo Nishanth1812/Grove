@@ -384,6 +384,9 @@ func nextRecord(r *repo.Repo, verb string) (oplog.Record, error) {
 		return none, err
 	}
 	if s.pending != "" {
+		if refs.IsAbort(s.pending) {
+			return none, errors.New("a merge abort was cut short; run grove merge --abort to finish it")
+		}
 		return none, fmt.Errorf("a switch is unfinished; %s", howToFinish(s.head))
 	}
 	numbers, err := oplog.Numbers(r)

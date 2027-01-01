@@ -322,6 +322,9 @@ func holds(full string, info os.FileInfo, versions []index.Entry) (bool, error) 
 		return false, nil
 	}
 	id, _, err := object.HashFile(full)
+	if errors.Is(err, object.ErrSizeMismatch) {
+		return false, nil // changed concurrently while reading
+	}
 	if err != nil {
 		return false, err
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -114,8 +115,22 @@ func runStatus(c *cli, args []string) error {
 	}
 }
 
-func ignoreBrokenPipe(err error) error {
+func isBrokenPipe(err error) bool {
 	if errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		const (
+			errBrokenPipe = syscall.Errno(109)
+			errNoData     = syscall.Errno(232)
+		)
+		return errors.Is(err, errBrokenPipe) || errors.Is(err, errNoData)
+	}
+	return false
+}
+
+func ignoreBrokenPipe(err error) error {
+	if isBrokenPipe(err) {
 		return nil
 	}
 	return err

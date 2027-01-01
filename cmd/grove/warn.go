@@ -13,7 +13,7 @@ var privateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY`)
 // risk says why adding the file at path, with this content, deserves a second
 // look, or "".
 func risk(path string, data []byte) string {
-	s := newRiskScanner(path)
+	s := newRiskScanner(path, false)
 	_, _ = s.Write(data)
 	return s.reason()
 }
@@ -21,19 +21,19 @@ func risk(path string, data []byte) string {
 // riskScanner checks file content for secrets, large sizes, or conflict
 // markers while streaming chunks in bounded memory.
 type riskScanner struct {
-	path        string
-	size        int64
-	foundKey    bool
-	tail        []byte
-	linePrefix  []byte // up to 9 bytes of the current line for marker checks
-	atLineStart bool
-	hasOurs     bool
-	hasSep      bool
-	hasTheirs   bool
+	path         string
+	size         int64
+	foundKey     bool
+	tail         []byte
+	checkMarkers bool
+	linePrefix   []byte // up to 9 bytes of the current line for marker checks
+	hasOurs      bool
+	hasSep       bool
+	hasTheirs    bool
 }
 
-func newRiskScanner(path string) *riskScanner {
-	return &riskScanner{path: path, atLineStart: true}
+func newRiskScanner(path string, checkMarkers bool) *riskScanner {
+	return &riskScanner{path: path, checkMarkers: checkMarkers}
 }
 
 func (s *riskScanner) Write(p []byte) (int, error) {
@@ -57,7 +57,7 @@ func (s *riskScanner) Write(p []byte) (int, error) {
 			}
 		}
 	}
-	if !(s.hasOurs && s.hasSep && s.hasTheirs) {
+	if s.checkMarkers && !(s.hasOurs && s.hasSep && s.hasTheirs) {
 		s.scanMarkers(p)
 	}
 	return len(p), nil
@@ -68,10 +68,9 @@ func (s *riskScanner) scanMarkers(p []byte) {
 		if b == '\n' {
 			s.checkLine()
 			s.linePrefix = s.linePrefix[:0]
-			s.atLineStart = true
 			continue
 		}
-		if s.atLineStart && len(s.linePrefix) < 9 {
+		if len(s.linePrefix) < 9 {
 			s.linePrefix = append(s.linePrefix, b)
 		}
 	}

@@ -443,3 +443,66 @@ func TestStreamingWriteFileAndCopyBlobBoundedMemory(t *testing.T) {
 		t.Fatalf("streaming allocated %d MB for 16 MB blob", n>>20)
 	}
 }
+
+func TestConcurrentSameContentWriteLeavesNoTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "same.txt")
+	payload := []byte("identical content across workers\n")
+	if err := os.WriteFile(src, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var id string
+	var mu sync.Mutex
+	for i := range 16 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			var got string
+			var err error
+			if n%2 == 0 {
+				got, _, err = object.WriteFile(dir, src)
+			} else {
+				got, err = object.Write(dir, object.TypeBlob, payload)
+			}
+			if err != nil {
+				t.Errorf("worker %d: %v", n, err)
+				return
+			}
+			mu.Lock()
+			id = got
+			mu.Unlock()
+		}(i)
+	}
+	wg.Wait()
+	if id == "" {
+		t.Fatal("no object written")
+	}
+	for _, checkDir := range []string{dir, filepath.Join(dir, id[:2])} {
+		entries, err := os.ReadDir(checkDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".tmp-") {
+				t.Errorf("leaked temp file in %s: %s", checkDir, e.Name())
+			}
+		}
+	}
+}
+
+func TestReadPreallocAvoidsDoublingAtOneMiB(t *testing.T) {
+	dir := t.TempDir()
+	payload := bytes.Repeat([]byte("a"), 1<<20)
+	id, err := object.Write(dir, object.TypeBlob, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := object.Read(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cap(obj.Data) > (1<<20)+1024 {
+		t.Fatalf("buffer doubled unnecessarily: len=%d cap=%d", len(obj.Data), cap(obj.Data))
+	}
+}

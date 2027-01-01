@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"errors"
 	"io"
 	"maps"
 	"os"
@@ -199,5 +200,8 @@ func compareDetails(f File, e index.Entry) (differs, unsure bool) {
 // contentDiffers streams the file to see whether it still holds what was staged.
 func contentDiffers(top string, f File, e index.Entry) (bool, error) {
 	id, _, err := object.HashFile(filepath.Join(top, filepath.FromSlash(f.Path)))
+	if errors.Is(err, object.ErrSizeMismatch) {
+		return true, nil // changed concurrently while reading
+	}
 	return id != e.ID, err
 }

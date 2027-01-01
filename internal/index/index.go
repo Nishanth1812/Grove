@@ -195,16 +195,23 @@ func encodeV2(sorted []Entry) []byte {
 }
 
 // existingV1 reports whether file already exists on disk in format version 1,
-// so existing repositories are not upgraded automatically.
-func existingV1(file string) bool {
+// so existing repositories are not upgraded automatically. Any error other than
+// os.ErrNotExist is returned so a transient failure cannot trigger an upgrade.
+func existingV1(file string) (bool, error) {
 	f, err := os.Open(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
 	var buf [len(headerV1) + 1]byte
-	n, _ := f.Read(buf[:])
-	return string(buf[:n]) == headerV1+"\n"
+	n, err := f.Read(buf[:])
+	if err != nil && !errors.Is(err, os.ErrNotExist) && n == 0 {
+		return false, err
+	}
+	return string(buf[:n]) == headerV1+"\n", nil
 }
 
 // Encode gives a list, in path order, without the sizes and times of its files,
@@ -232,8 +239,12 @@ func Write(file string, entries []Entry) error {
 		return fmt.Errorf("write staging list: %w", err)
 	}
 
+	v1, err := existingV1(file)
+	if err != nil {
+		return fmt.Errorf("write staging list: %w", err)
+	}
 	var out []byte
-	if existingV1(file) {
+	if v1 {
 		out = encodeV1(sorted)
 	} else {
 		out = encodeV2(sorted)

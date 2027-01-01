@@ -83,9 +83,17 @@ func runLog(c *cli, args []string) error {
 	// is shown at once, and the rest before this returns, so before any error.
 	out := bufio.NewWriter(c.stdout)
 	var writeErr error
+	pipeClosed := false
 	recordWriteErr := func(err error) {
-		if writeErr == nil && err != nil {
-			writeErr = ignoreBrokenPipe(err)
+		if err == nil {
+			return
+		}
+		if isBrokenPipe(err) {
+			pipeClosed = true
+			return
+		}
+		if writeErr == nil {
+			writeErr = err
 		}
 	}
 	defer func() { _ = out.Flush() }()
@@ -98,7 +106,7 @@ func runLog(c *cli, args []string) error {
 		recordWriteErr(out.WriteByte('['))
 	}
 
-	for len(queue) > 0 {
+	for len(queue) > 0 && !pipeClosed {
 		item := heap.Pop(&queue).(queuedCommit)
 		current, commit := item.id, item.commit
 
@@ -125,6 +133,9 @@ func runLog(c *cli, args []string) error {
 				recordWriteErr(out.Flush())
 			}
 		}
+		if pipeClosed {
+			break
+		}
 
 		for _, p := range commit.Parents {
 			if seen[p] {
@@ -140,7 +151,7 @@ func runLog(c *cli, args []string) error {
 		}
 	}
 
-	if asJSON {
+	if asJSON && !pipeClosed {
 		_, err := out.WriteString("]\n")
 		recordWriteErr(err)
 	}
