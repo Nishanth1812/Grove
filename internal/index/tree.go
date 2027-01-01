@@ -98,9 +98,19 @@ func WriteTree(objectsDir string, entries []Entry, base string) (string, error) 
 		return "", err
 	}
 	held := heldBlobs(objectsDir, entries, base, folders)
+	// Deduplicate blob IDs so repeated blobs (such as empty files) are only
+	// checked once per WriteTree call, preserving the first path for errors.
+	seenBlob := make(map[string]bool, len(entries))
+	toCheck := make([]Entry, 0, len(entries))
+	for _, e := range entries {
+		if !seenBlob[e.ID] {
+			seenBlob[e.ID] = true
+			toCheck = append(toCheck, e)
+		}
+	}
 	// The list is untrusted: every blob must be there, intact and a blob.
-	err = object.Each(len(entries), func(i int) error {
-		e := entries[i]
+	err = object.Each(len(toCheck), func(i int) error {
+		e := toCheck[i]
 		if held[e.ID] && !object.Unwritten(objectsDir, e.ID) {
 			return nil
 		}
